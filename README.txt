@@ -65,4 +65,11 @@ NEW IN 3.3
  * Crayon shading (button or C): toon bands, pencil hatching in the shadows and ink outlines on a paper background, to judge the
    silhouette the way the game will show it.
  * Snapshot and Compare: keep a copy of the body, change it, then see the copy as an orange ghost over the body or side by side.
+ * Picture view: Blender can draw the view as a picture (PNG) by itself, with no WebGL needed. The Picture button opens the current
+   view as a picture to save or share. If the browser has no WebGL, or you add &img=1 to the page address, the whole view is drawn
+   this way. The address is /api/view.png?t=<token> with options: view=front|back|right|left|top|bottom|three_quarter (or yaw, pitch,
+   dist, tx, ty, tz, ortho=1 for any camera), w and h in pixels (up to 2000), crayon=1, wire=1, bones=0, overlay=0|1 and
+   compare=ghost|side (after Snapshot). Scripts and tests can fetch it to check a look without opening a browser.
  * For tool makers: core.EXTRA_OVERLAYS lets a module add its own colour overlay (see symmetry.py).
+ * For tool makers: core.EXTRA_GET adds a read-only address to the web server (see preview.py). It runs on the server's thread,
+   so it must only read data that the main thread has already copied, never Blender's own data.

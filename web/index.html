@@ -37,7 +37,7 @@ select{max-width:100%}
 table.meas{width:100%;border-collapse:collapse;margin:4px 0}table.meas td{padding:2px 4px;border-bottom:1px solid #2f3440}table.meas td:last-child{text-align:right;font-variant-numeric:tabular-nums;color:#e6e8ee}
 table.meas td.d{color:#8d94a5;text-align:right;width:56px}
 </style></head><body>
-<div id="view"><canvas id="c"></canvas>
+<div id="view"><canvas id="c"></canvas><img id="vimg" alt="" style="position:absolute;left:0;top:0;width:100%;height:100%;pointer-events:none;display:none">
 <canvas id="gz" width="110" height="110"></canvas><div id="vname"></div>
 <div id="bar">
 <button data-v="front" title="Numpad 1">Front</button><button data-v="back" title="Ctrl+Numpad 1">Back</button>
@@ -45,7 +45,7 @@ table.meas td.d{color:#8d94a5;text-align:right;width:56px}
 <button data-v="top" title="Numpad 7">Top</button><button data-v="bottom" title="Ctrl+Numpad 7">Bottom</button>
 <button id="bOrtho" title="Numpad 5">Persp</button><button id="bWire" title="Z">Wire</button><button id="bBones">Bones</button><button id="bFit" title="Home or Numpad .">Fit</button><button id="bHelp" title="?">Controls</button>
 <button id="bToon" title="C: toon shading with outlines and hatching, to judge the silhouette and read the shapes">Crayon</button>
-<button id="bSnap" title="Keep a copy of the body as it looks now, to compare against">Snapshot</button><button id="bCmp" title="Compare with the snapshot: ghost (orange wire over the body) or side by side">Compare: off</button></div>
+<button id="bPic" title="Open this view as a picture (PNG) drawn by Blender, to save or share">Picture</button><button id="bSnap" title="Keep a copy of the body as it looks now, to compare against">Snapshot</button><button id="bCmp" title="Compare with the snapshot: ghost (orange wire over the body) or side by side">Compare: off</button></div>
 <div id="help" style="display:none"></div></div>
 <div id="side">
 <div><span id="dot"></span><span id="stat">connecting...</span></div>
@@ -143,8 +143,11 @@ function look(e,c,u){let z=[e[0]-c[0],e[1]-c[1],e[2]-c[2]];let l=Math.hypot(...z
   const y=[z[1]*x[2]-z[2]*x[1],z[2]*x[0]-z[0]*x[2],z[0]*x[1]-z[1]*x[0]];
   return new Float32Array([x[0],y[0],z[0],0,x[1],y[1],z[1],0,x[2],y[2],z[2],0,-(x[0]*e[0]+x[1]*e[1]+x[2]*e[2]),-(y[0]*e[0]+y[1]*e[1]+y[2]*e[2]),-(z[0]*e[0]+z[1]*e[1]+z[2]*e[2]),1])}
 // ---------------- WebGL
-const cv=$('c'),gl=cv.getContext('webgl',{antialias:true});
-function prog(vs,fs){const p=gl.createProgram();for(const [t,s] of [[gl.VERTEX_SHADER,vs],[gl.FRAGMENT_SHADER,fs]]){const sh=gl.createShader(t);gl.shaderSource(sh,s);gl.compileShader(sh);if(!gl.getShaderParameter(sh,gl.COMPILE_STATUS))console.error(gl.getShaderInfoLog(sh));gl.attachShader(p,sh)}gl.linkProgram(p);return p}
+const cv=$('c');let gl=cv.getContext('webgl',{antialias:true});
+// Picture mode: with no WebGL (or ?img=1 in the address) Blender draws the view as a picture instead (see preview.py)
+const PICTURE_MODE=!gl||new URLSearchParams(location.search).get('img')==='1';
+if(!gl)gl=new Proxy({},{get:(t,k)=>typeof k==='string'&&/^[A-Z_0-9]+$/.test(k)?0:()=>null});
+function prog(vs,fs){const p=gl.createProgram();for(const [t,s] of [[gl.VERTEX_SHADER,vs],[gl.FRAGMENT_SHADER,fs]]){const sh=gl.createShader(t);gl.shaderSource(sh,s);gl.compileShader(sh);if(!PICTURE_MODE&&!gl.getShaderParameter(sh,gl.COMPILE_STATUS))console.error(gl.getShaderInfoLog(sh));gl.attachShader(p,sh)}gl.linkProgram(p);return p}
 const pMesh=prog(`attribute vec3 p;attribute vec3 n;attribute float h;uniform mat4 mvp;uniform mat4 view;varying vec3 vn;varying float vh;void main(){vn=mat3(view)*n;vh=h;gl_Position=mvp*vec4(p,1.);}`,
 `precision mediump float;varying vec3 vn;varying float vh;uniform vec3 col;uniform float ov;uniform float toon;vec3 ramp(float t){t=clamp(t,0.,1.);if(t<.25)return mix(vec3(0.,0.,1.),vec3(0.,1.,1.),t*4.);if(t<.5)return mix(vec3(0.,1.,1.),vec3(0.,1.,0.),(t-.25)*4.);if(t<.75)return mix(vec3(0.,1.,0.),vec3(1.,1.,0.),(t-.5)*4.);return mix(vec3(1.,1.,0.),vec3(1.,0.,0.),(t-.75)*4.);}void main(){vec3 n=normalize(vn);float d=max(dot(n,normalize(vec3(.4,.5,.8))),0.)*.7+max(dot(n,normalize(vec3(-.6,-.2,.5))),0.)*.25;float r=pow(1.-max(n.z,0.),3.)*.25;vec3 bc=ov>.5?ramp(vh):col;if(toon>.5){float l=d+r*.4;float band=l<.22?.5:(l<.5?.78:1.);vec3 c=bc*band;
 float a=mod(gl_FragCoord.x+gl_FragCoord.y,7.),b=mod(gl_FragCoord.x-gl_FragCoord.y,7.);if(l<.22&&a<1.6)c*=.55;if(l<.1&&b<1.6)c*=.55;gl_FragColor=vec4(c,1.);return;}
@@ -249,9 +252,19 @@ function takeSnap(){if(!lastMesh){log('nothing to snapshot yet');return}
   gl.bindBuffer(gl.ARRAY_BUFFER,snap.nb);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(m.N),gl.STATIC_DRAW);
   gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,snap.ib);gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,new Uint32Array(m.I),gl.STATIC_DRAW);
   gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,snap.eb);gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,ed,gl.STATIC_DRAW);
-  if(cmp==='off')cmp='ghost';$('bCmp').textContent='Compare: '+cmp;
+  api('view_snapshot');if(cmp==='off')cmp='ghost';$('bCmp').textContent='Compare: '+cmp;
   log('snapshot kept: change the body, then use Compare to see before and after');draw()}
 $('bSnap').onclick=takeSnap;
+function pictureURL(w,h){const q={t:TOKEN,yaw:cam.yaw,pitch:cam.pitch,dist:cam.dist,tx:cam.tx,ty:cam.ty,tz:cam.tz,ortho:ortho?1:0,w:Math.round(w),h:Math.round(h),
+  crayon:toon?1:0,wire:wire?1:0,bones:showBones?1:0,overlay:ovOn?1:0,compare:cmp==='ghost'?'ghost':(cmp==='side by side'?'side':'off')};
+  return '/api/view.png?'+Object.keys(q).map(k=>k+'='+encodeURIComponent(typeof q[k]==='number'&&!Number.isInteger(q[k])?q[k].toFixed(5):q[k])).join('&')}
+let picBusy=false,picAgain=null;
+function picture(w,h){$('vname').textContent=(cam.name==='User'?'User ':cam.name+' ')+(ortho?'Orthographic':'Perspective')+'  (picture mode: drawn by Blender)';const url=pictureURL(Math.min(w,1600),Math.min(h,1600));
+  if(picBusy){picAgain=url;return}picBusy=true;const im=new Image();
+  im.onload=()=>{const v=$('vimg');v.src=im.src;v.style.display='block';done()};im.onerror=()=>{log('Blender could not draw the picture');done()};
+  function done(){picBusy=false;if(picAgain){const u=picAgain;picAgain=null;picBusy=true;im.src=u}}
+  im.src=url}
+$('bPic').onclick=()=>window.open(pictureURL(Math.min((cv.clientWidth||800)*2,2000),Math.min((cv.clientHeight||600)*2,2000)),'_blank');
 $('bCmp').onclick=()=>{if(!snap){log('take a Snapshot first');return}cmp={off:'ghost',ghost:'side by side','side by side':'off'}[cmp];$('bCmp').textContent='Compare: '+cmp;draw()};
 $('bToon').onclick=()=>{toon=!toon;$('bToon').classList.toggle('on',toon);draw()};
 function resetAttribs(){for(let i=0;i<8;i++)gl.disableVertexAttribArray(i)}
@@ -271,7 +284,10 @@ function draw(){
   const hh=cam.dist*Math.tan(FOV/2);
   let Pm;if(ortho){Pm=new Float32Array(16);Pm[0]=1/(hh*w/h);Pm[5]=1/hh;Pm[10]=-2/(cam.dist*100);Pm[14]=0;Pm[15]=1}else Pm=persp(FOV,w/h,cam.dist*0.02,cam.dist*20);
   const M=mul(Pm,V);drawGizmo(V);
-  let Ms=null;if(snap&&cmp==='side by side'){const sw=(Math.max(bbox[4]-bbox[1],snap.bbox[4]-snap.bbox[1])||1)*1.15;const T=new Float32Array([1,0,0,0,0,1,0,0,0,0,1,0,0,sw,0,1]);Ms=mul(M,T)}
+  if(PICTURE_MODE){picture(w,h);return}
+  let Ms=null;if(snap&&cmp==='side by side'){ // next to the body as seen from this view (along the camera's right)
+    const rv=[-Math.sin(cam.yaw),Math.cos(cam.yaw)],acr=b=>Math.abs(rv[0])*(b[3]-b[0])+Math.abs(rv[1])*(b[4]-b[1]);
+    const sw=Math.max(acr(bbox),acr(snap.bbox),0.3*(bbox[5]-bbox[2]))*1.15;const T=new Float32Array([1,0,0,0,0,1,0,0,0,0,1,0,rv[0]*sw,rv[1]*sw,0,1]);Ms=mul(M,T)}
   if(toon){drawOutline(M,mesh.pb,mesh.nb,mesh.ib,mesh.nt);if(Ms)drawOutline(Ms,snap.pb,snap.nb,snap.ib,snap.nt)}$('vname').textContent=(cam.name==='User'?'User ':cam.name+' ')+(ortho?'Orthographic':'Perspective');$('bOrtho').textContent=ortho?'Ortho':'Persp';
   resetAttribs();gl.useProgram(pMesh);
   gl.uniformMatrix4fv(gl.getUniformLocation(pMesh,'mvp'),false,M);gl.uniformMatrix4fv(gl.getUniformLocation(pMesh,'view'),false,V);
