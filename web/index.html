@@ -33,6 +33,9 @@ select{max-width:100%}
 #help b{color:#e6e8ee}#help kbd{background:#2f3440;border:1px solid #444a58;border-radius:4px;padding:0 5px;font:11px monospace}
 .tool{border:1px solid #343842;border-radius:8px;padding:8px;margin:8px 0}
 .tool b{display:block;margin-bottom:4px}
+.txt{flex:1;background:#1b1d22;color:#d8dbe2;border:1px solid #444a58;border-radius:4px;padding:4px 6px;min-width:0;font:inherit}
+table.meas{width:100%;border-collapse:collapse;margin:4px 0}table.meas td{padding:2px 4px;border-bottom:1px solid #2f3440}table.meas td:last-child{text-align:right;font-variant-numeric:tabular-nums;color:#e6e8ee}
+table.meas td.d{color:#8d94a5;text-align:right;width:56px}
 </style></head><body>
 <div id="view"><canvas id="c"></canvas>
 <canvas id="gz" width="110" height="110"></canvas><div id="vname"></div>
@@ -40,7 +43,9 @@ select{max-width:100%}
 <button data-v="front" title="Numpad 1">Front</button><button data-v="back" title="Ctrl+Numpad 1">Back</button>
 <button data-v="right" title="Numpad 3 (the model faces +X, so this shows its face)">Right</button><button data-v="left" title="Ctrl+Numpad 3">Left</button>
 <button data-v="top" title="Numpad 7">Top</button><button data-v="bottom" title="Ctrl+Numpad 7">Bottom</button>
-<button id="bOrtho" title="Numpad 5">Persp</button><button id="bWire" title="Z">Wire</button><button id="bBones">Bones</button><button id="bFit" title="Home or Numpad .">Fit</button><button id="bHelp" title="?">Controls</button></div>
+<button id="bOrtho" title="Numpad 5">Persp</button><button id="bWire" title="Z">Wire</button><button id="bBones">Bones</button><button id="bFit" title="Home or Numpad .">Fit</button><button id="bHelp" title="?">Controls</button>
+<button id="bToon" title="C: toon shading with outlines and hatching, to judge the silhouette and read the shapes">Crayon</button>
+<button id="bSnap" title="Keep a copy of the body as it looks now, to compare against">Snapshot</button><button id="bCmp" title="Compare with the snapshot: ghost (orange wire over the body) or side by side">Compare: off</button></div>
 <div id="help" style="display:none"></div></div>
 <div id="side">
 <div><span id="dot"></span><span id="stat">connecting...</span></div>
@@ -63,6 +68,20 @@ select{max-width:100%}
 <div class="btns"><button id="bRelBuild">Rebuild bones relief</button><button id="bRelEdit">Sculpt relief</button><button id="bCmReset">Reset</button><button id="bCmRemove">Remove keys</button></div>
 <details><summary>Fat and muscle regions</summary><div id="cmRegions"></div></details>
 <details><summary>Bone groups (what shows when lean)</summary><div id="cmBones"></div></details>
+<h3>Presets and variants</h3>
+<div class="hint">Save the whole look (body sliders, group scales, body composition) under a name, kept on the mesh in the .blend. Morph between two looks, or roll random variants between them for crowds and enemy types.</div>
+<div class="row"><input id="prName" class="txt" type="text" placeholder="name for this look"><button id="bPrSave" class="primary">Save look</button></div>
+<div class="row"><select id="prSel" style="flex:1"></select><button id="bPrLoad">Load</button><button id="bPrDel">Delete</button></div>
+<div class="row"><label style="flex:0 0 14px">A</label><select id="prA" style="flex:1"></select><label style="flex:0 0 14px">B</label><select id="prB" style="flex:1"></select></div>
+<div id="prMorph"></div>
+<div id="prSpread"></div>
+<div class="btns"><button id="bPrVar">Random variant</button></div>
+<div class="hint">Morph below 0 or above 1 to push past A or B. Variety 0 moves every slider together; 1 lets each slider pick its own point between A and B. Save a variant you like with Save look.</div>
+<h3>Tape measure</h3>
+<div class="hint">Height and girths of the shaped body in its rest pose, like a tailor's tape (1 Blender unit = 1 m). With a rig, the chest and hips are the widest and the waist and neck the narrowest between the right joints.</div>
+<div class="btns"><button id="bMeas" class="primary">Measure</button><button id="bMeasLive">Live: off</button><button id="bUnits">Units: cm</button><button id="bMeasKeep" title="Keep these numbers to compare the next ones against">Keep for compare</button></div>
+<div class="row"><label style="flex:0 0 170px">Extra girth at % of height</label><input id="measCustom" class="txt" type="number" min="0" max="99" step="1" value="0"></div>
+<div id="measOut"></div>
 <h3>Pose tester</h3>
 <div class="hint">Pose the rig and watch the real skinning in the mirror. Left-side poses are mirrored to the right.</div>
 <div id="poseBtns" class="btns"></div>
@@ -71,9 +90,17 @@ select{max-width:100%}
 <div class="row"><select id="poseBone" style="flex:1"></select><label style="flex:0 0 auto"><input type="checkbox" id="poseMir" checked> mirror L/R</label></div>
 <div id="poseSliders"></div>
 <div class="btns"><button id="bPoseReset">Reset pose</button></div>
+<details><summary>My poses and baking to actions</summary>
+<div class="row"><input id="mpName" class="txt" type="text" placeholder="name for this pose"><button id="bMpSave">Save pose</button></div>
+<div class="row"><select id="mpSel" style="flex:1"></select><button id="bMpLoad">Apply</button><button id="bMpDel">Delete</button></div>
+<div class="hint">Bake turns the current pose, or one loop of a test animation at the speed above, into a Blender action (keyframes on the rig) that you can edit in Blender and export to Godot. Your rig's own action is put back unless you tick the box.</div>
+<div class="row"><select id="bkWhat" style="flex:1"></select><button id="bBakeAct" class="primary">Bake to action</button></div>
+<div class="row"><label style="flex:1"><input type="checkbox" id="bkAssign"> put the new action on the rig</label></div>
+<div class="hint" id="bkList"></div>
+</details>
 <h3>Weights and skin check</h3>
 <div class="hint">Colour the model to find skinning problems. Works on the posed mesh.</div>
-<div class="btns" id="ovBtns"><button data-ov="none">Off</button><button data-ov="weights">Bone weights</button><button data-ov="stretch">Stretch</button><button data-ov="problems">Problems</button></div>
+<div class="btns" id="ovBtns"><button data-ov="none">Off</button><button data-ov="weights">Bone weights</button><button data-ov="stretch">Stretch</button><button data-ov="problems">Problems</button><button data-ov="symmetry">Symmetry</button></div>
 <div class="row"><label style="flex:0 0 52px">Group</label><select id="ovBone" style="flex:1"></select></div>
 <div class="ramp"></div><div class="hint" id="ovLegend"></div>
 <div class="hint" id="wStats"></div>
@@ -81,6 +108,14 @@ select{max-width:100%}
 <div class="row"><label style="flex:0 0 70px">Passes</label><input type="range" id="wsIt" min="1" max="10" step="1" value="2"><span class="val" id="wsItV">2</span></div>
 <div class="row"><label style="flex:0 0 70px">Strength</label><input type="range" id="wsSt" min="0.1" max="1" step="0.05" value="0.5"><span class="val" id="wsStV">0.50</span></div>
 <div class="btns"><button id="bWSmooth" class="primary">Smooth weights</button><button id="bWNorm">Normalize</button><button id="bWLimit">Limit to 4 bones</button><button id="bWFill">Fill unweighted</button></div>
+<details><summary>Mirror weights (left and right)</summary>
+<div class="hint">Copies the skin weights of one side onto the other, swapping left and right group names (shoulderL and shoulderR, arm.L and arm.R). Use the Symmetry colours first: weights only copy where the mesh itself is symmetric.</div>
+<div class="row"><label style="flex:0 0 80px">Mirror axis</label><select id="symAxis" style="flex:1"><option value="auto">auto</option><option value="y">Y (left is -Y, like the Deosin)</option><option value="x">X (Blender's usual)</option></select></div>
+<div class="row"><label style="flex:0 0 80px">Groups</label><select id="symGroup" style="flex:1"></select></div>
+<div class="row"><label style="flex:0 0 170px">Tolerance in mm (0 = auto)</label><input id="symTol" class="txt" type="number" min="0" step="0.5" value="0"></div>
+<div class="btns"><button id="bSymLR">Copy left to right</button><button id="bSymRL">Copy right to left</button></div>
+<div class="hint" id="symStats"></div>
+</details>
 <h3>Your tools</h3>
 <div class="btns"><button id="bReload">Reload tools</button></div>
 <div id="tools"></div>
@@ -111,8 +146,13 @@ function look(e,c,u){let z=[e[0]-c[0],e[1]-c[1],e[2]-c[2]];let l=Math.hypot(...z
 const cv=$('c'),gl=cv.getContext('webgl',{antialias:true});
 function prog(vs,fs){const p=gl.createProgram();for(const [t,s] of [[gl.VERTEX_SHADER,vs],[gl.FRAGMENT_SHADER,fs]]){const sh=gl.createShader(t);gl.shaderSource(sh,s);gl.compileShader(sh);if(!gl.getShaderParameter(sh,gl.COMPILE_STATUS))console.error(gl.getShaderInfoLog(sh));gl.attachShader(p,sh)}gl.linkProgram(p);return p}
 const pMesh=prog(`attribute vec3 p;attribute vec3 n;attribute float h;uniform mat4 mvp;uniform mat4 view;varying vec3 vn;varying float vh;void main(){vn=mat3(view)*n;vh=h;gl_Position=mvp*vec4(p,1.);}`,
-`precision mediump float;varying vec3 vn;varying float vh;uniform vec3 col;uniform float ov;vec3 ramp(float t){t=clamp(t,0.,1.);if(t<.25)return mix(vec3(0.,0.,1.),vec3(0.,1.,1.),t*4.);if(t<.5)return mix(vec3(0.,1.,1.),vec3(0.,1.,0.),(t-.25)*4.);if(t<.75)return mix(vec3(0.,1.,0.),vec3(1.,1.,0.),(t-.5)*4.);return mix(vec3(1.,1.,0.),vec3(1.,0.,0.),(t-.75)*4.);}void main(){vec3 n=normalize(vn);float d=max(dot(n,normalize(vec3(.4,.5,.8))),0.)*.7+max(dot(n,normalize(vec3(-.6,-.2,.5))),0.)*.25;float r=pow(1.-max(n.z,0.),3.)*.25;vec3 bc=ov>.5?ramp(vh):col;gl_FragColor=vec4(bc*(.45+d*.75)+r*(1.-ov),1.);}`);
+`precision mediump float;varying vec3 vn;varying float vh;uniform vec3 col;uniform float ov;uniform float toon;vec3 ramp(float t){t=clamp(t,0.,1.);if(t<.25)return mix(vec3(0.,0.,1.),vec3(0.,1.,1.),t*4.);if(t<.5)return mix(vec3(0.,1.,1.),vec3(0.,1.,0.),(t-.25)*4.);if(t<.75)return mix(vec3(0.,1.,0.),vec3(1.,1.,0.),(t-.5)*4.);return mix(vec3(1.,1.,0.),vec3(1.,0.,0.),(t-.75)*4.);}void main(){vec3 n=normalize(vn);float d=max(dot(n,normalize(vec3(.4,.5,.8))),0.)*.7+max(dot(n,normalize(vec3(-.6,-.2,.5))),0.)*.25;float r=pow(1.-max(n.z,0.),3.)*.25;vec3 bc=ov>.5?ramp(vh):col;if(toon>.5){float l=d+r*.4;float band=l<.22?.5:(l<.5?.78:1.);vec3 c=bc*band;
+float a=mod(gl_FragCoord.x+gl_FragCoord.y,7.),b=mod(gl_FragCoord.x-gl_FragCoord.y,7.);if(l<.22&&a<1.6)c*=.55;if(l<.1&&b<1.6)c*=.55;gl_FragColor=vec4(c,1.);return;}
+gl_FragColor=vec4(bc*(.45+d*.75)+r*(1.-ov),1.);}`);
+// crayon outline: the mesh pushed out along its normals, back faces only, drawn in ink
+const pOut=prog(`attribute vec3 p;attribute vec3 n;uniform mat4 mvp;uniform float w;void main(){gl_Position=mvp*vec4(p+n*w,1.);}`,`precision mediump float;uniform vec4 col;void main(){gl_FragColor=col;}`);
 const pLine=prog(`attribute vec3 p;uniform mat4 mvp;void main(){gl_Position=mvp*vec4(p,1.);}`,`precision mediump float;uniform vec4 col;void main(){gl_FragColor=col;}`);
+let toon=false,snap=null,cmp='off',lastMesh=null;
 let ovOn=false,mesh=null,wire=false,showBones=true,bones=[],bbox=[-1,-1,0,1,1,2],ortho=false;
 let cam={yaw:0.6,pitch:0.15,dist:4,tx:0,ty:0,tz:1,name:'User'};
 const FOV=0.7,EPS=1e-3,HP=Math.PI/2-EPS;
@@ -142,7 +182,7 @@ Extras: <kbd>Left drag</kbd> also orbits, <kbd>Right drag</kbd> pans (nothing is
 <b>Keys</b> (numpad, or the number row)<br>
 <kbd>1</kbd> Front <kbd>3</kbd> Right <kbd>7</kbd> Top, with <kbd>Ctrl</kbd> = Back / Left / Bottom<br>
 <kbd>2</kbd> <kbd>4</kbd> <kbd>6</kbd> <kbd>8</kbd> orbit in steps, <kbd>Ctrl</kbd>+those pan, <kbd>+</kbd> <kbd>-</kbd> zoom<br>
-<kbd>5</kbd> perspective / orthographic &nbsp; <kbd>Home</kbd> or <kbd>.</kbd> frame the model &nbsp; <kbd>Z</kbd> wireframe<br>
+<kbd>5</kbd> perspective / orthographic &nbsp; <kbd>Home</kbd> or <kbd>.</kbd> frame the model &nbsp; <kbd>Z</kbd> wireframe &nbsp; <kbd>C</kbd> crayon shading<br>
 Blender's Right view (3) shows the Deosin's face because it looks along +X.`;
 $('help').innerHTML=HELP;$('bHelp').onclick=()=>{const e=$('help');e.style.display=e.style.display==='none'?'block':'none'};
 let drag=null;
@@ -161,7 +201,7 @@ cv.oncontextmenu=e=>e.preventDefault();
 window.onkeydown=e=>{
   const t=e.target;if(t&&(t.tagName==='SELECT'||(t.tagName==='INPUT'&&t.type!=='range')||t.tagName==='TEXTAREA'))return;
   const c=e.code,ctrl=e.ctrlKey||e.metaKey;let ok=true;
-  if(/^(Numpad|Digit)\d$/.test(c)||c==='NumpadDecimal'||c==='Period'||c==='Home'||c==='NumpadAdd'||c==='NumpadSubtract'||c==='Equal'||c==='Minus'||c==='KeyZ'||c==='Slash'){
+  if(/^(Numpad|Digit)\d$/.test(c)||c==='NumpadDecimal'||c==='Period'||c==='Home'||c==='NumpadAdd'||c==='NumpadSubtract'||c==='Equal'||c==='Minus'||c==='KeyZ'||c==='KeyC'||c==='Slash'){
     if(c==='Digit1'||c==='Numpad1')setView(ctrl?'back':'front');
     else if(c==='Digit3'||c==='Numpad3')setView(ctrl?'left':'right');
     else if(c==='Digit7'||c==='Numpad7')setView(ctrl?'bottom':'top');
@@ -174,6 +214,7 @@ window.onkeydown=e=>{
     else if(c==='NumpadSubtract'||c==='Minus'){zoom(1/0.85);draw()}
     else if(c==='Home'||c==='NumpadDecimal'||c==='Period'){fit();draw()}
     else if(c==='KeyZ'){wire=!wire;draw()}
+    else if(c==='KeyC'){$('bToon').click()}
     else ok=false;
   }else if(e.key==='?'){$('bHelp').click()}else ok=false;
   if(ok)e.preventDefault()};
@@ -184,6 +225,7 @@ function drawGizmo(V){
   x.font='bold 12px system-ui';x.textAlign='center';x.textBaseline='middle';
   pr.forEach(p=>{const px=cx+p.sx*L,py=cy-p.sy*L;x.strokeStyle=p.col;x.lineWidth=2;x.beginPath();x.moveTo(cx,cy);x.lineTo(px,py);x.stroke();
     x.fillStyle=p.col;x.beginPath();x.arc(px,py,8,0,7);x.fill();x.fillStyle='#10131a';x.fillText(p.n,px,py+0.5)})}
+function edgesOf(I,nt){const es=new Set(),ed=[];for(let t=0;t<nt;t++)for(let k=0;k<3;k++){const a=I[t*3+k],b=I[t*3+(k+1)%3];const key=a<b?a*65536*4+b:b*65536*4+a;if(!es.has(key)){es.add(key);ed.push(a,b)}}return new Uint32Array(ed)}
 function setMesh(buf){
   const dv=new DataView(buf);const n=dv.getUint32(0,true),nt=dv.getUint32(4,true);
   const P=new Float32Array(buf,8,n*3),N=new Float32Array(buf,8+n*12,n*3),I=new Uint32Array(buf,8+n*24,nt*3),Hh=new Float32Array(buf,8+n*24+nt*12,n);
@@ -191,16 +233,36 @@ function setMesh(buf){
     mesh={n,nt,pb:gl.createBuffer(),nb:gl.createBuffer(),hb:gl.createBuffer(),ib:gl.createBuffer(),eb:gl.createBuffer()};
     gl.getExtension('OES_element_index_uint');
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,mesh.ib);gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,I,gl.STATIC_DRAW);
-    const es=new Set(),ed=[];for(let t=0;t<nt;t++)for(let k=0;k<3;k++){const a=I[t*3+k],b=I[t*3+(k+1)%3];const key=a<b?a*65536*4+b:b*65536*4+a;if(!es.has(key)){es.add(key);ed.push(a,b)}}
-    mesh.ne=ed.length;gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,mesh.eb);gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,new Uint32Array(ed),gl.STATIC_DRAW);
+    const ed=edgesOf(I,nt);mesh.ne=ed.length;gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,mesh.eb);gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,ed,gl.STATIC_DRAW);
   }
   gl.bindBuffer(gl.ARRAY_BUFFER,mesh.pb);gl.bufferData(gl.ARRAY_BUFFER,P,gl.DYNAMIC_DRAW);
   gl.bindBuffer(gl.ARRAY_BUFFER,mesh.nb);gl.bufferData(gl.ARRAY_BUFFER,N,gl.DYNAMIC_DRAW);
   gl.bindBuffer(gl.ARRAY_BUFFER,mesh.hb);gl.bufferData(gl.ARRAY_BUFFER,Hh,gl.DYNAMIC_DRAW);
+  lastMesh={n,nt,P,N,I,bbox:bbox.slice()};
 }
+// ---------------- snapshot (compare before / after)
+function takeSnap(){if(!lastMesh){log('nothing to snapshot yet');return}
+  if(snap){[snap.pb,snap.nb,snap.ib,snap.eb].forEach(b=>gl.deleteBuffer(b))}
+  const m=lastMesh,ed=edgesOf(m.I,m.nt);
+  snap={n:m.n,nt:m.nt,ne:ed.length,bbox:m.bbox,pb:gl.createBuffer(),nb:gl.createBuffer(),ib:gl.createBuffer(),eb:gl.createBuffer()};
+  gl.bindBuffer(gl.ARRAY_BUFFER,snap.pb);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(m.P),gl.STATIC_DRAW);
+  gl.bindBuffer(gl.ARRAY_BUFFER,snap.nb);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(m.N),gl.STATIC_DRAW);
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,snap.ib);gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,new Uint32Array(m.I),gl.STATIC_DRAW);
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,snap.eb);gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,ed,gl.STATIC_DRAW);
+  if(cmp==='off')cmp='ghost';$('bCmp').textContent='Compare: '+cmp;
+  log('snapshot kept: change the body, then use Compare to see before and after');draw()}
+$('bSnap').onclick=takeSnap;
+$('bCmp').onclick=()=>{if(!snap){log('take a Snapshot first');return}cmp={off:'ghost',ghost:'side by side','side by side':'off'}[cmp];$('bCmp').textContent='Compare: '+cmp;draw()};
+$('bToon').onclick=()=>{toon=!toon;$('bToon').classList.toggle('on',toon);draw()};
+function resetAttribs(){for(let i=0;i<8;i++)gl.disableVertexAttribArray(i)}
+function bindPN(prg,pb,nb){let a=gl.getAttribLocation(prg,'p');gl.bindBuffer(gl.ARRAY_BUFFER,pb);gl.enableVertexAttribArray(a);gl.vertexAttribPointer(a,3,gl.FLOAT,false,0,0);
+  a=gl.getAttribLocation(prg,'n');if(a>=0){gl.bindBuffer(gl.ARRAY_BUFFER,nb);gl.enableVertexAttribArray(a);gl.vertexAttribPointer(a,3,gl.FLOAT,false,0,0)}}
+function drawOutline(M,pb,nb,ib,nt){resetAttribs();gl.useProgram(pOut);gl.uniformMatrix4fv(gl.getUniformLocation(pOut,'mvp'),false,M);
+  gl.uniform1f(gl.getUniformLocation(pOut,'w'),cam.dist*0.0035);gl.uniform4f(gl.getUniformLocation(pOut,'col'),.12,.1,.09,1);
+  bindPN(pOut,pb,nb);gl.enable(gl.CULL_FACE);gl.cullFace(gl.FRONT);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,ib);gl.drawElements(gl.TRIANGLES,nt*3,gl.UNSIGNED_INT,0);gl.disable(gl.CULL_FACE)}
 function draw(){
   const w=cv.clientWidth,h=cv.clientHeight;if(cv.width!==w||cv.height!==h){cv.width=w;cv.height=h}
-  gl.viewport(0,0,w,h);gl.clearColor(.105,.113,.137,1);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);gl.enable(gl.DEPTH_TEST);
+  gl.viewport(0,0,w,h);if(toon)gl.clearColor(.93,.9,.84,1);else gl.clearColor(.105,.113,.137,1);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);gl.enable(gl.DEPTH_TEST);
   if(!mesh){return}
   // Blender: X forward, Y side, Z up. yaw 0 = looking at the front (camera on +X)
   const cp=Math.cos(cam.pitch),sp=Math.sin(cam.pitch);
@@ -208,18 +270,28 @@ function draw(){
   const V=look(eye,[cam.tx,cam.ty,cam.tz],[0,0,1]);
   const hh=cam.dist*Math.tan(FOV/2);
   let Pm;if(ortho){Pm=new Float32Array(16);Pm[0]=1/(hh*w/h);Pm[5]=1/hh;Pm[10]=-2/(cam.dist*100);Pm[14]=0;Pm[15]=1}else Pm=persp(FOV,w/h,cam.dist*0.02,cam.dist*20);
-  const M=mul(Pm,V);drawGizmo(V);$('vname').textContent=(cam.name==='User'?'User ':cam.name+' ')+(ortho?'Orthographic':'Perspective');$('bOrtho').textContent=ortho?'Ortho':'Persp';
-  gl.useProgram(pMesh);
+  const M=mul(Pm,V);drawGizmo(V);
+  let Ms=null;if(snap&&cmp==='side by side'){const sw=(Math.max(bbox[4]-bbox[1],snap.bbox[4]-snap.bbox[1])||1)*1.15;const T=new Float32Array([1,0,0,0,0,1,0,0,0,0,1,0,0,sw,0,1]);Ms=mul(M,T)}
+  if(toon){drawOutline(M,mesh.pb,mesh.nb,mesh.ib,mesh.nt);if(Ms)drawOutline(Ms,snap.pb,snap.nb,snap.ib,snap.nt)}$('vname').textContent=(cam.name==='User'?'User ':cam.name+' ')+(ortho?'Orthographic':'Perspective');$('bOrtho').textContent=ortho?'Ortho':'Persp';
+  resetAttribs();gl.useProgram(pMesh);
   gl.uniformMatrix4fv(gl.getUniformLocation(pMesh,'mvp'),false,M);gl.uniformMatrix4fv(gl.getUniformLocation(pMesh,'view'),false,V);
   gl.uniform3f(gl.getUniformLocation(pMesh,'col'),.62,.66,.72);
   let a=gl.getAttribLocation(pMesh,'p');gl.bindBuffer(gl.ARRAY_BUFFER,mesh.pb);gl.enableVertexAttribArray(a);gl.vertexAttribPointer(a,3,gl.FLOAT,false,0,0);
   a=gl.getAttribLocation(pMesh,'n');gl.bindBuffer(gl.ARRAY_BUFFER,mesh.nb);gl.enableVertexAttribArray(a);gl.vertexAttribPointer(a,3,gl.FLOAT,false,0,0);
-  gl.uniform1f(gl.getUniformLocation(pMesh,'ov'),ovOn?1:0);
+  gl.uniform1f(gl.getUniformLocation(pMesh,'ov'),ovOn?1:0);gl.uniform1f(gl.getUniformLocation(pMesh,'toon'),toon?1:0);
+  if(toon)gl.uniform3f(gl.getUniformLocation(pMesh,'col'),.86,.74,.62);
   a=gl.getAttribLocation(pMesh,'h');gl.bindBuffer(gl.ARRAY_BUFFER,mesh.hb);gl.enableVertexAttribArray(a);gl.vertexAttribPointer(a,1,gl.FLOAT,false,0,0);
   gl.enable(gl.POLYGON_OFFSET_FILL);gl.polygonOffset(1,1);
   gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,mesh.ib);gl.drawElements(gl.TRIANGLES,mesh.nt*3,gl.UNSIGNED_INT,0);
+  if(Ms){resetAttribs();gl.uniformMatrix4fv(gl.getUniformLocation(pMesh,'mvp'),false,Ms);gl.uniform1f(gl.getUniformLocation(pMesh,'ov'),0);const sc=toon?[.74,.8,.88]:[.72,.6,.48];gl.uniform3f(gl.getUniformLocation(pMesh,'col'),sc[0],sc[1],sc[2]);
+    bindPN(pMesh,snap.pb,snap.nb);a=gl.getAttribLocation(pMesh,'h');gl.disableVertexAttribArray(a);gl.vertexAttrib1f(a,0);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,snap.ib);gl.drawElements(gl.TRIANGLES,snap.nt*3,gl.UNSIGNED_INT,0)}
   gl.disable(gl.POLYGON_OFFSET_FILL);
-  gl.useProgram(pLine);gl.uniformMatrix4fv(gl.getUniformLocation(pLine,'mvp'),false,M);
+  if(snap&&cmp==='ghost'){resetAttribs();gl.useProgram(pLine);gl.uniformMatrix4fv(gl.getUniformLocation(pLine,'mvp'),false,M);const al=gl.getAttribLocation(pLine,'p');
+    gl.bindBuffer(gl.ARRAY_BUFFER,snap.pb);gl.enableVertexAttribArray(al);gl.vertexAttribPointer(al,3,gl.FLOAT,false,0,0);
+    gl.enable(gl.BLEND);gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);gl.uniform4f(gl.getUniformLocation(pLine,'col'),1,.55,.1,.35);
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,snap.eb);gl.drawElements(gl.LINES,snap.ne,gl.UNSIGNED_INT,0);gl.disable(gl.BLEND)}
+  resetAttribs();gl.useProgram(pLine);gl.uniformMatrix4fv(gl.getUniformLocation(pLine,'mvp'),false,M);
   a=gl.getAttribLocation(pLine,'p');gl.bindBuffer(gl.ARRAY_BUFFER,mesh.pb);gl.enableVertexAttribArray(a);gl.vertexAttribPointer(a,3,gl.FLOAT,false,0,0);
   if(wire){gl.uniform4f(gl.getUniformLocation(pLine,'col'),.05,.06,.08,.55);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,mesh.eb);gl.drawElements(gl.LINES,mesh.ne,gl.UNSIGNED_INT,0)}
   if(showBones&&bones.length){
@@ -304,7 +376,7 @@ function renderPose(p,ovBone,ovMode,wstats,names){
   $('bPlay').textContent=p.anim?('Playing  ('+p.fps+' fps)'):'Play';
   animFast=!!p.anim;
   document.querySelectorAll('#ovBtns button').forEach(b=>b.classList.toggle('on',b.dataset.ov===ovMode));
-  $('ovLegend').textContent={none:'',weights:'Weights of '+ovBone+': blue = 0, red = 1.',stretch:'Stretch: blue = fine, red = stretched or squashed by 40% or more.',problems:'Red = no weights, orange = more than 4 bones, yellow = weights do not add up to 1.'}[ovMode]||'';
+  $('ovLegend').textContent={none:'',weights:'Weights of '+ovBone+': blue = 0, red = 1.',stretch:'Stretch: blue = fine, red = stretched or squashed by 40% or more.',problems:'Red = no weights, orange = more than 4 bones, yellow = weights do not add up to 1.',symmetry:'Symmetry: blue = has a partner at its mirror position, red = off by 2% of the height or more.'}[ovMode]||'';
   ovOn=ovMode!=='none';
   $('wStats').textContent=wstats&&wstats.text?('Skin check: '+wstats.text):''}
 let ppend={};function sendPose(k,v){ppend[k]=v;if(sendPose.t)return;sendPose.t=setTimeout(async()=>{sendPose.t=null;const q=ppend;ppend={};for(const kk in q)await api('pose_bone',{bone:$('poseBone').value,i:IDX[kk],value:q[kk],mirror:$('poseMir').checked})},60)}
@@ -364,12 +436,71 @@ $('bTemplate').onclick=()=>api('cm_template');$('bCmBuild').onclick=()=>api('cm_
 $('bRelBuild').onclick=()=>api('cm_relief_build');$('bCmReset').onclick=()=>api('cm_reset');
 $('bRelEdit').onclick=()=>api('cm_relief_edit',{on:!$('bRelEdit').classList.contains('on')});
 $('bCmRemove').onclick=()=>{if(confirm('Remove the cm_ shape keys? Your fat_/muscle_/bone_ groups are kept.'))api('cm_remove')};
+// ---------------- presets and variants
+let prSig='',prBuilt=false;
+function renderPresets(pr){
+  if(!pr)return;const sig=pr.target+'|'+pr.names.join(',');
+  if(sig!==prSig){prSig=sig;fillSelect($('prSel'),pr.names);fillSelect($('prA'),pr.names);fillSelect($('prB'),pr.names);
+    if(pr.names.length>1&&$('prA').value===$('prB').value)$('prB').value=pr.names[1]}
+  if(!prBuilt){prBuilt=true;
+    slider($('prMorph'),'pr_t','Morph A to B',-0.5,1.5,0.01,0.5,v=>sendMorph(v));
+    slider($('prSpread'),'pr_spread','Variety',0,1,0.05,0.5,()=>{})}}
+function sendMorph(t){sendMorph.v=t;if(sendMorph.t)return;sendMorph.t=setTimeout(async()=>{sendMorph.t=null;await api('preset_morph',{a:$('prA').value,b:$('prB').value,t:sendMorph.v})},60)}
+$('bPrSave').onclick=()=>{const n=$('prName').value.trim();if(!n){log('type a name for the look first');return}api('preset_save',{name:n}).then(()=>{prSig=''})};
+$('bPrLoad').onclick=()=>{const n=$('prSel').value;if(n)api('preset_load',{name:n})};
+$('bPrDel').onclick=()=>{const n=$('prSel').value;if(n&&confirm('Delete the look "'+n+'"?'))api('preset_delete',{name:n}).then(()=>{prSig=''})};
+$('bPrVar').onclick=()=>{if(!$('prA').value||!$('prB').value){log('save two looks first, then pick them as A and B');return}
+  api('preset_variant',{a:$('prA').value,b:$('prB').value,spread:+$('pr_spread').value})};
+// ---------------- tape measure
+let inches=false,measKeep=null,measSig='';
+function renderMeasure(m){
+  if(!m)return;$('bMeasLive').textContent='Live: '+(m.live?'on':'off');$('bMeasLive').classList.toggle('on',!!m.live);
+  if(document.activeElement!==$('measCustom')&&+$('measCustom').value!==(m.custom||0))$('measCustom').value=m.custom||0;
+  const sig=JSON.stringify([m.result,inches,measKeep,m.error]);if(sig===measSig)return;measSig=sig;
+  const box=$('measOut');box.innerHTML='';
+  if(m.error){box.innerHTML='<div class="hint"></div>';box.firstChild.textContent=m.error}
+  const keys=Object.keys(m.result||{});if(!keys.length){if(!m.error)box.innerHTML='<div class="hint">Press Measure.</div>';return}
+  const f=v=>inches?(v/2.54).toFixed(1)+' in':v.toFixed(1)+' cm';
+  const t=document.createElement('table');t.className='meas';
+  keys.forEach(k=>{const tr=document.createElement('tr');const a=document.createElement('td'),b=document.createElement('td'),c=document.createElement('td');
+    a.textContent=k;b.textContent=f(m.result[k]);c.className='d';
+    if(measKeep&&measKeep[k]!==undefined){const d=m.result[k]-measKeep[k];if(Math.abs(d)>=0.05)c.textContent=(d>0?'+':'')+(inches?(d/2.54).toFixed(1):d.toFixed(1))}
+    tr.append(a,c,b);t.appendChild(tr)});
+  box.appendChild(t);
+  if(measKeep){const h=document.createElement('div');h.className='hint';h.textContent='The middle column is the change since you pressed Keep for compare.';box.appendChild(h)}
+  renderMeasure.last=m.result}
+$('bMeas').onclick=()=>api('measure',{custom:+$('measCustom').value||0});
+$('bMeasLive').onclick=()=>api('measure',{live:!$('bMeasLive').classList.contains('on'),custom:+$('measCustom').value||0});
+$('bUnits').onclick=()=>{inches=!inches;$('bUnits').textContent='Units: '+(inches?'inches':'cm');measSig=''};
+$('bMeasKeep').onclick=()=>{if(!renderMeasure.last){log('press Measure first');return}measKeep=Object.assign({},renderMeasure.last);measSig='';log('kept these measurements; new ones show the change next to them')};
+$('measCustom').onchange=()=>api('measure',{custom:+$('measCustom').value||0});
+// ---------------- my poses and baking
+let mpSig='';
+function renderPoselib(pl){
+  if(!pl)return;const sig=pl.names.join(',')+'|'+pl.anims.join(',');
+  if(sig!==mpSig){mpSig=sig;fillSelect($('mpSel'),pl.names);fillSelect($('bkWhat'),pl.anims,['pose','Current pose'])}
+  $('bkList').textContent=pl.baked.length?('Baked this session: '+pl.baked.join(', ')):''}
+$('bMpSave').onclick=()=>{const n=$('mpName').value.trim();if(!n){log('type a name for the pose first');return}api('mypose_save',{name:n})};
+$('bMpLoad').onclick=()=>{const n=$('mpSel').value;if(n)api('mypose_load',{name:n})};
+$('bMpDel').onclick=()=>{const n=$('mpSel').value;if(n&&confirm('Delete the pose "'+n+'"?'))api('mypose_delete',{name:n})};
+$('bBakeAct').onclick=()=>{const w=$('bkWhat').value;api('pose_bake',{what:w,name:w==='pose'?($('mpName').value.trim()||null):null,speed:+$('animSpeed').value,assign:$('bkAssign').checked})};
+// ---------------- symmetry and mirror weights
+let symGSig='';
+function renderSym(sy,groups){
+  if(!sy)return;const gs=(groups||[]).join(',');if(gs!==symGSig){symGSig=gs;fillSelect($('symGroup'),groups||[],['','all groups'])}
+  if($('symAxis').value!==sy.axis&&document.activeElement!==$('symAxis'))$('symAxis').value=sy.axis;
+  $('symStats').textContent=sy.text?('Last symmetry check: '+sy.text):'Turn on the Symmetry colours above to check the mesh.'}
+$('symAxis').onchange=()=>api('sym_axis',{axis:$('symAxis').value});
+function mirrorW(to){const g=$('symGroup').value;
+  if(!confirm('Copy '+(g?'"'+g+'"':'all')+' weights onto the '+to+' side? Ctrl+Z in Blender undoes it.'))return;
+  api('sym_mirror_weights',{to,group:g,tol:+$('symTol').value||0})}
+$('bSymLR').onclick=()=>mirrorW('right');$('bSymRL').onclick=()=>mirrorW('left');
 function renderOvGroups(groups){const sig=groups.join(',');const el=$('ovBone');if(el.dataset.gsig===sig)return;el.dataset.gsig=sig;const cur=el.value;fillSelect(el,groups);if(groups.includes(cur))el.value=cur}
 async function poll(){
   try{
     const r=await fetch('/api/state?t='+TOKEN,{headers:H});const s=await r.json();
     $('dot').className=s.status==='ok'?'ok':'';$('stat').textContent=s.status==='ok'?'Connected to Blender':s.status;
-    bones=s.bones;bbox=s.bbox;renderSliders(s.sliders,s.groups,s.pivots);renderTools(s.tools);if(s.extra&&s.extra.pose)renderPose(s.extra.pose,s.overlay_bone,s.overlay,s.extra.weights);renderOvGroups(s.groups);if(s.extra)renderComp(s.extra.comp,s.groups);
+    bones=s.bones;bbox=s.bbox;renderSliders(s.sliders,s.groups,s.pivots);renderTools(s.tools);if(s.extra&&s.extra.pose)renderPose(s.extra.pose,s.overlay_bone,s.overlay,s.extra.weights);renderOvGroups(s.groups);if(s.extra){renderComp(s.extra.comp,s.groups);renderPresets(s.extra.presets);renderMeasure(s.extra.measure);renderPoselib(s.extra.poselib);renderSym(s.extra.symmetry,s.groups)}
     if(s.version!==lastVersion){const first=lastVersion<0;lastVersion=s.version;const mr=await fetch('/api/mesh?t='+TOKEN,{headers:H});setMesh(await mr.arrayBuffer());if(first)fit();draw()}
   }catch(e){$('dot').className='';$('stat').textContent='Blender is not answering'}
   setTimeout(poll,animFast?50:250)}

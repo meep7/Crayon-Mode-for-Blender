@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Crayon Mode (For Blender)",
     "author": "Dom + Claude",
-    "version": (3, 2, 0),
+    "version": (3, 3, 0),
     "blender": (2, 80, 0),
     "location": "3D Viewport > Sidebar (N) > Crayon",
     "description": "Browser page that mirrors Blender and runs your own tools (body sliders for the Deosin)",
@@ -21,6 +21,10 @@ from . import weights  # noqa: F401  (weight heatmap and fixes)
 from . import posing  # noqa: F401  (pose tester)
 from . import composition  # noqa: F401  (fat / muscle / bones from vertex groups; works on any model)
 from . import starter_deosin  # noqa: F401  (optional starter profile for the Deosin)
+from . import presets  # noqa: F401  (body presets, morphs and random variants)
+from . import measure  # noqa: F401  (tape measure)
+from . import symmetry  # noqa: F401  (symmetry overlay and mirror weights)
+from . import poselib  # noqa: F401  (my poses and baking to actions)
 
 
 def default_tools_dir():

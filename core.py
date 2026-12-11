@@ -22,7 +22,7 @@ except ImportError:                                  # (Python older than 3.7)
     class ThreadingHTTPServer(ThreadingMixIn, HTTPServer):
         daemon_threads = True
 
-VERSION = "crayon_v3_2"
+VERSION = "crayon_v3_3"
 HOST = "127.0.0.1"
 PORT = 8765
 BODY_NAME = "Deosin_Body"
@@ -240,6 +240,7 @@ STARTER_HOOK = [lambda *a, **k: None]       # set by composition.py
 OVERLAY = {"mode": "none", "bone": ""}     # what the colour overlay shows: none | weights | stretch | problems
 HEAT_SUM_HOOK = [None]                      # set by weights.py: function(ob) -> checksum of the weights
 HEAT_BUILD_HOOK = [None]                    # set by weights.py: function(ob, rest, posed, tris) -> per-vertex 0..1 array
+EXTRA_OVERLAYS = {}                         # more overlay modes: name -> {"build": function(ob, rest, posed, tris) -> 0..1 array, "label": function() -> text}
 TICKERS = []                                # functions the pump calls every tick (animation playback)
 EXTRA_STATE = {}                            # name -> function() returning something JSON-able for the page
 

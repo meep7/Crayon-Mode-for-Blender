@@ -6,7 +6,7 @@ problems (no weights, more than 4 bones, weights not adding up to 1). Fix tools:
 import numpy as np
 import bpy
 
-from .core import OVERLAY, HEAT_SUM_HOOK, HEAT_BUILD_HOOK, EXTRA_STATE, OPS, CACHE, body
+from .core import OVERLAY, HEAT_SUM_HOOK, HEAT_BUILD_HOOK, EXTRA_OVERLAYS, EXTRA_STATE, OPS, CACHE, body
 
 STATS = {"text": "", "unweighted": 0, "over_limit": 0, "not_one": 0, "groups": 0}
 _adj = {"key": None, "E": None, "cnt": None}
@@ -82,6 +82,8 @@ def analyse(W, limit=4):
 def heat_build(ob, rest, posed, tris):
     mode = OVERLAY["mode"]
     n = len(ob.data.vertices)
+    if mode in EXTRA_OVERLAYS:
+        return EXTRA_OVERLAYS[mode]["build"](ob, rest, posed, tris)
     if mode == "stretch":
         E, _cnt = edges_of(ob)
         l0 = np.linalg.norm(rest[E[:, 1]] - rest[E[:, 0]], axis=1)
@@ -137,7 +139,7 @@ def _undo(msg):
 
 def op_overlay(p):
     mode = p.get("mode", "none")
-    if mode not in ("none", "weights", "stretch", "problems"):
+    if mode not in ("none", "weights", "stretch", "problems") and mode not in EXTRA_OVERLAYS:
         raise RuntimeError("unknown overlay " + str(mode))
     OVERLAY["mode"] = mode
     if p.get("bone"):
@@ -145,6 +147,8 @@ def op_overlay(p):
     ob = body()
     if mode == "problems" and ob is not None:
         return "problems in red/orange: " + refresh_stats(ob)
+    if mode in EXTRA_OVERLAYS:
+        return EXTRA_OVERLAYS[mode]["label"]()
     return {"none": "overlay off", "weights": "weights of " + OVERLAY["bone"] + " (blue = 0, red = 1)",
             "stretch": "stretch (blue = fine, red = stretched or squashed by 40% or more)"}[mode]
 

@@ -1,4 +1,4 @@
-CRAYON MODE (FOR BLENDER)  -  version 3.2
+CRAYON MODE (FOR BLENDER)  -  version 3.3
 A browser page that mirrors Blender live and lets you shape your model with sliders and your own tools. Blender 2.82 or newer.
 
 INSTALL (once)
@@ -47,3 +47,22 @@ BODY COMPOSITION (v3.2) - works on any model
 5. "Apply to mesh" bakes the result (only works if no other shape keys exist).
 Notes: tested in Blender 5.3 headless only, not in 2.82. Extreme settings can still fold a few
 triangles (arm/torso, mouth). Relief amplitudes are first guesses; edit them per group in the table.
+
+NEW IN 3.3
+ * Presets and variants: save the whole look (body sliders, group scales, body composition) under a name, kept on the mesh in the .blend.
+   Load it again, morph between two looks (below 0 or above 1 pushes past them), or roll random variants between two looks for
+   crowds and enemy types ("Variety" decides how much each slider picks its own point).
+ * Tape measure: height, width, depth and neck, chest, waist, hips, thigh and calf girths of the shaped body in its rest pose, in cm or
+   inches, like a tailor's tape. With a rig, the chest and hips are the widest and the waist and neck the narrowest between the right
+   joints, and arms hanging close to the body are left out. "Live" measures again as you move sliders; "Keep for compare" shows the change.
+ * Symmetry colours (Weights and skin check > Symmetry): red where a vertex has no partner at its mirror position.
+ * Mirror weights: copy one side's skin weights onto the other side, swapping left and right group names (shoulderL/shoulderR,
+   arm.L/arm.R, arm_L/arm_R, LeftArm/RightArm). All groups or one. Ctrl+Z in Blender undoes it.
+ * My poses: save a pose you made in the pose tester under a name (kept on the rig) and apply it again.
+ * Bake to action: turn the current pose, or one loop of a test animation at the chosen speed, into a real Blender action named
+   "Crayon <name>" (kept with a fake user, set to loop) to edit in Blender and export to Godot. Your rig's own action is put back
+   unless you tick "put the new action on the rig".
+ * Crayon shading (button or C): toon bands, pencil hatching in the shadows and ink outlines on a paper background, to judge the
+   silhouette the way the game will show it.
+ * Snapshot and Compare: keep a copy of the body, change it, then see the copy as an orange ghost over the body or side by side.
+ * For tool makers: core.EXTRA_OVERLAYS lets a module add its own colour overlay (see symmetry.py).
