@@ -1,0 +1,528 @@
+"""Core of Crayon Mode: mesh mirror cache, tool registry (text blocks AND .py files on disk), and the local web server."""
+import json
+import os
+import queue
+import secrets
+import threading
+import time
+import traceback
+import webbrowser
+from http.server import BaseHTTPRequestHandler
+from urllib.parse import parse_qs, urlparse
+
+import bpy
+import numpy as np
+
+try:
+    from http.server import ThreadingHTTPServer
+except ImportError:                                  # (Python older than 3.7)
+    from socketserver import ThreadingMixIn
+    from http.server import HTTPServer
+
+    class ThreadingHTTPServer(ThreadingMixIn, HTTPServer):
+        daemon_threads = True
+
+VERSION = "crayon_v3_2"
+HOST = "127.0.0.1"
+PORT = 8765
+BODY_NAME = "Deosin_Body"
+RIG_NAME = "Deosin_Rig"
+PREFIX = "dz_"                  # the body-part slider shape keys
+GS_PREFIX = "gs_"               # the group-scale shape keys (gs_<group>__<u|x|y|z>)
+CM_PREFIX = "cm_"               # body-composition shape keys (cm_<group>, cm_bones)
+OWN_PREFIXES = (PREFIX, GS_PREFIX, CM_PREFIX)
+NS_KEY = "crayon_mode_instance"
+PKG_DIR = os.path.dirname(os.path.abspath(__file__))
+OPS = {}                        # command name -> function(msg) run on Blender's main thread
+SLIDER_LABELS = {}
+EXTRA_TOOL_DIRS = []            # set by the add-on preferences
+# ------------------------------------------------------------------ helpers
+def ss(a, b, x):
+    """smoothstep from a to b (a may be bigger than b)"""
+    t = np.clip((x - a) / (b - a), 0.0, 1.0)
+    return t * t * (3.0 - 2.0 * t)
+
+
+def gauss(x, w):
+    return np.exp(-(x / w) ** 2)
+
+
+TARGET = {"name": None}         # the mesh the page works on (set from the page; default Deosin_Body, else the active mesh)
+
+
+def body():
+    ob = bpy.data.objects.get(TARGET["name"]) if TARGET["name"] else None
+    if ob is None or ob.type != "MESH":
+        ob = bpy.data.objects.get(BODY_NAME)
+    if ob is None:
+        ob = bpy.context.view_layer.objects.active
+    if ob is None or ob.type != "MESH":
+        return None
+    return ob
+
+
+def rig():
+    ob = body()
+    r = ob.parent if (ob is not None and ob.parent is not None and ob.parent.type == "ARMATURE") else None
+    if r is None:
+        for m in (ob.modifiers if ob is not None else []):
+            if m.type == "ARMATURE" and m.object is not None:
+                r = m.object
+                break
+    if r is None:
+        r = bpy.data.objects.get(RIG_NAME)
+    if r is None and ob is not None and ob.parent is not None and ob.parent.type == "ARMATURE":
+        r = ob.parent
+    return r
+
+
+def group(name):
+    """vertex-group weights of the body as a numpy array (zeros when the group does not exist)"""
+    ob = body()
+    n = len(ob.data.vertices)
+    g = ob.vertex_groups.get(name)
+    w = np.zeros(n)
+    if g is None:
+        return w
+    for v in ob.data.vertices:
+        for ge in v.groups:
+            if ge.group == g.index:
+                w[v.index] = ge.weight
+    return w
+
+
+# ------------------------------------------------------------------ mesh data (read on Blender's main thread only)
+class MeshCache:
+    """What the browser needs: mixed positions, normals, triangles, bones, slider values, and a signature to see changes."""
+
+    def __init__(self):
+        self.topo_key = None
+        self.tris = None
+        self.edges = None
+        self.sig = None
+        self.version = 0
+        self.mesh_bytes = b""
+        self.bones = []
+        self.bbox = [0, 0, 0, 1, 1, 1]
+        self.sliders = []
+        self.groups = []
+        self.pivots = {}
+        self.status = "starting"
+
+    def basis_arrays(self, ob):
+        me = ob.data
+        n = len(me.vertices)
+        keys = me.shape_keys
+        if keys is None or len(keys.key_blocks) == 0:
+            co = np.empty(n * 3, dtype=np.float32)
+            me.vertices.foreach_get("co", co)
+            return co.reshape(n, 3), co.reshape(n, 3).copy(), []
+        kbs = keys.key_blocks
+        base = np.empty(n * 3, dtype=np.float32)
+        kbs[0].data.foreach_get("co", base)
+        base = base.reshape(n, 3)
+        mix = base.astype(np.float64).copy()
+        info = []
+        for kb in kbs[1:]:
+            if kb.name.startswith(OWN_PREFIXES):
+                info.append(kb)
+            if kb.mute or abs(kb.value) < 1e-9:
+                continue
+            a = np.empty(n * 3, dtype=np.float32)
+            kb.data.foreach_get("co", a)
+            rel = kb.relative_key
+            if rel is not None and rel.name != kbs[0].name:
+                r = np.empty(n * 3, dtype=np.float32)
+                rel.data.foreach_get("co", r)
+                r = r.reshape(n, 3)
+            else:
+                r = base
+            mix += kb.value * (a.reshape(n, 3) - r)
+        return base, mix, info
+
+    def update(self):
+        ob = body()
+        if ob is None:
+            self.status = "no mesh object (make Deosin_Body or select a mesh)"
+            return False
+        me = ob.data
+        n = len(me.vertices)
+        base, mix, kbs = self.basis_arrays(ob)
+        r = rig()
+        pbs = list(r.pose.bones) if r is not None else []
+        bones_sig = 0.0
+        if r is not None:
+            for b in r.data.bones:
+                bones_sig += float(b.head_local[0] + 2 * b.head_local[1] + 3 * b.head_local[2])
+        pose_sig = 0.0
+        posed = False
+        for i, pb in enumerate(pbs):
+            flat = np.array([v for row in pb.matrix_basis for v in row])
+            if np.abs(flat - np.eye(4).ravel()).max() > 1e-6:
+                posed = True
+            pose_sig += float(flat @ (np.arange(16) * 0.37 + 1.0 + i * 0.011))
+        sliders = [(kb.name, round(kb.value, 5)) for kb in kbs]
+        gnames = tuple(g.name for g in ob.vertex_groups)
+        pivots = ob.get("link_gs_pivots") or "{}"
+        ov = (OVERLAY["mode"], OVERLAY["bone"])
+        heat_sum = HEAT_SUM_HOOK[0](ob) if (ov[0] != "none" and HEAT_SUM_HOOK[0] is not None) else 0.0   # checksum of weights, so edits show up
+        sig = (gnames, pivots, ob.name, n, round(float(base.sum()), 4), round(float(np.abs(base).sum()), 3), tuple(sliders), round(bones_sig, 4),
+               round(pose_sig, 5), ov, round(heat_sum, 4), tuple(round(x, 5) for x in ob.matrix_world.to_translation()))
+        if sig == self.sig:
+            return False
+        self.sig = sig
+        topo_key = (ob.name, n, len(me.polygons))
+        if topo_key != self.topo_key:
+            me.calc_loop_triangles()
+            t = np.empty(len(me.loop_triangles) * 3, dtype=np.int32)
+            me.loop_triangles.foreach_get("vertices", t)
+            self.tris = t.reshape(-1, 3)
+            self.topo_key = topo_key
+            self.topo_version = getattr(self, "topo_version", 0) + 1
+        M = np.array([list(row) for row in ob.matrix_world], dtype=np.float64)
+        local = mix
+        if posed:                                         # let Blender skin it, so the mirror shows exactly what Blender shows
+            try:
+                dg = bpy.context.evaluated_depsgraph_get()
+                ev = ob.evaluated_get(dg)
+                em = ev.to_mesh()
+                if len(em.vertices) == n:
+                    co = np.empty(n * 3, dtype=np.float32)
+                    em.vertices.foreach_get("co", co)
+                    local = co.reshape(n, 3).astype(np.float64)
+                ev.to_mesh_clear()
+            except Exception as ex:
+                self.status = "pose preview failed: %s" % ex
+        P = local @ M[:3, :3].T + M[:3, 3]
+        self.rest_local = mix
+        self.posed_local = local
+        tri = self.tris
+        fn = np.cross(P[tri[:, 1]] - P[tri[:, 0]], P[tri[:, 2]] - P[tri[:, 0]])
+        N = np.zeros_like(P)
+        for c3 in range(3):
+            for k in range(3):
+                N[:, c3] += np.bincount(tri[:, k], weights=fn[:, c3], minlength=n)
+        ln = np.linalg.norm(N, axis=1)
+        N = N / np.maximum(ln, 1e-12)[:, None]
+        heat = None
+        if ov[0] != "none" and HEAT_BUILD_HOOK[0] is not None:
+            try:
+                heat = HEAT_BUILD_HOOK[0](ob, mix, local, self.tris)
+            except Exception as ex:
+                self.status = "overlay failed: %s" % ex
+        if heat is None:
+            heat = np.zeros(n)
+        self.bbox = [float(v) for v in list(P.min(axis=0)) + list(P.max(axis=0))]
+        head = np.array([n, len(tri)], dtype=np.uint32).tobytes()
+        self.mesh_bytes = (head + P.astype(np.float32).tobytes() + N.astype(np.float32).tobytes() + tri.astype(np.uint32).tobytes()
+                           + np.asarray(heat, dtype=np.float32).tobytes())
+        self.bones = []
+        if r is not None:
+            MR = np.array([list(row) for row in r.matrix_world], dtype=np.float64)
+            for pb in pbs:
+                h = MR[:3, :3] @ np.array(pb.head) + MR[:3, 3]
+                t2 = MR[:3, :3] @ np.array(pb.tail) + MR[:3, 3]
+                self.bones.append({"n": pb.name, "h": [float(x) for x in h], "t": [float(x) for x in t2]})
+        self.groups = list(gnames)
+        try:
+            self.pivots = json.loads(pivots)
+        except Exception:
+            self.pivots = {}
+        self.sliders = []
+        for kb in kbs:
+            self.sliders.append({"name": kb.name, "value": float(kb.value), "min": float(kb.slider_min), "max": float(kb.slider_max)})
+        self.version += 1
+        self.status = "ok"
+        return True
+
+
+STARTER_HOOK = [lambda *a, **k: None]       # set by composition.py
+OVERLAY = {"mode": "none", "bone": ""}     # what the colour overlay shows: none | weights | stretch | problems
+HEAT_SUM_HOOK = [None]                      # set by weights.py: function(ob) -> checksum of the weights
+HEAT_BUILD_HOOK = [None]                    # set by weights.py: function(ob, rest, posed, tris) -> per-vertex 0..1 array
+TICKERS = []                                # functions the pump calls every tick (animation playback)
+EXTRA_STATE = {}                            # name -> function() returning something JSON-able for the page
+
+
+# ------------------------------------------------------------------ user tools
+TOOLS = {}
+state = {"tools_stamp": ()}
+
+
+def register_tool(id, label, run, params=None, doc=""):
+    TOOLS[id] = {"id": id, "label": label, "doc": doc, "params": list(params or []), "run": run}
+
+
+class _LinkAPI:
+    register_tool = staticmethod(register_tool)
+    body = staticmethod(body)
+    rig = staticmethod(rig)
+    group = staticmethod(group)
+    bpy = bpy
+    np = np
+    register_starter = staticmethod(lambda *a, **k: STARTER_HOOK[0](*a, **k))
+    ss = staticmethod(ss)
+    gauss = staticmethod(gauss)
+
+
+def tool_dirs():
+    """folders scanned for tool files: the add-on's own tools/ folder, plus your own (set in the add-on preferences)"""
+    dirs = [os.path.join(PKG_DIR, "tools")]
+    for d in EXTRA_TOOL_DIRS:
+        if d and d not in dirs:
+            dirs.append(d)
+    return dirs
+
+
+def _tool_files():
+    out = []
+    for d in tool_dirs():
+        if os.path.isdir(d):
+            for fn in sorted(os.listdir(d)):
+                if fn.endswith(".py") and not fn.startswith("_"):
+                    out.append(os.path.join(d, fn))
+    return out
+
+
+def tools_stamp():
+    """changes whenever a tool file is added, removed or saved"""
+    s = []
+    for p in _tool_files():
+        try:
+            s.append((p, os.path.getmtime(p)))
+        except OSError:
+            pass
+    return tuple(s)
+
+
+def load_user_tools():
+    TOOLS.clear()
+    log = []
+    env = {"link": _LinkAPI, "crayon": _LinkAPI, "bpy": bpy, "np": np}
+    for p in _tool_files():
+        try:
+            with open(p, "r", encoding="utf-8") as f:
+                src = f.read()
+            exec(compile(src, p, "exec"), dict(env, __name__="tool_" + os.path.basename(p)[:-3], __file__=p))
+            log.append(os.path.basename(p) + " ok")
+        except Exception as ex:
+            log.append("%s FAILED: %s" % (os.path.basename(p), ex))
+            traceback.print_exc()
+    for t in bpy.data.texts:
+        if not t.name.startswith("tool_"):
+            continue
+        try:
+            exec(compile(t.as_string(), t.name, "exec"), dict(env, __name__=t.name))
+            log.append(t.name + " (text block) ok")
+        except Exception as ex:
+            log.append("%s FAILED: %s" % (t.name, ex))
+            traceback.print_exc()
+    state["tools_stamp"] = tools_stamp()
+    return "tools: " + ("; ".join(log) if log else "none found (put .py files in a tools folder)")
+
+
+def op_reload_tools(_p=None):
+    return load_user_tools()
+
+
+def op_run_tool(p):
+    tool = TOOLS.get(p["id"])
+    if tool is None:
+        raise RuntimeError("unknown tool " + str(p["id"]))
+    vals = {}
+    for prm in tool["params"]:
+        v = p.get("values", {}).get(prm["name"], prm.get("default"))
+        vals[prm["name"]] = v
+    try:
+        bpy.ops.ed.undo_push(message="Crayon: " + tool["label"])
+    except Exception:
+        pass
+    out = tool["run"](vals)
+    return str(out) if out is not None else "done"
+
+
+
+# ------------------------------------------------------------------ the server
+CACHE = MeshCache()
+
+
+class Job:
+    def __init__(self, fn, arg):
+        self.fn, self.arg = fn, arg
+        self.done = threading.Event()
+        self.result = None
+        self.error = None
+
+
+class Link:
+    def __init__(self):
+        self.token = secrets.token_urlsafe(18)
+        self.jobs = queue.Queue()
+        self.server = None
+        self.thread = None
+        self.running = False
+        self.last_log = ""
+        self.last_check = 0.0
+        self.last_tools = 0.0
+
+    # --- main thread
+    def pump(self):
+        """called by Blender's timer (and by the tests): run queued commands, refresh the cache"""
+        t0 = time.time()
+        while not self.jobs.empty() and time.time() - t0 < 0.05:
+            job = self.jobs.get()
+            try:
+                job.result = job.fn(job.arg)
+            except Exception as ex:
+                job.error = str(ex)
+                traceback.print_exc()
+            job.done.set()
+        for tk in list(TICKERS):
+            try:
+                tk()
+            except Exception as ex:
+                self.last_log = "error: %s" % ex
+                traceback.print_exc()
+        if time.time() - self.last_tools > 1.0:
+            self.last_tools = time.time()
+            try:
+                if tools_stamp() != state["tools_stamp"]:
+                    self.last_log = load_user_tools()
+            except Exception as ex:
+                self.last_log = "tool reload error: %s" % ex
+        if time.time() - self.last_check > (0.0 if getattr(CACHE, "fast", False) else 0.15):
+            self.last_check = time.time()
+            try:
+                CACHE.update()
+            except Exception as ex:
+                CACHE.status = "error: %s" % ex
+        return 0.05 if self.running else None
+
+    # --- http side
+    def call(self, fn, arg, timeout=15.0):
+        job = Job(fn, arg)
+        self.jobs.put(job)
+        if not job.done.wait(timeout):
+            raise RuntimeError("Blender did not answer (is it busy or in a modal operation?)")
+        if job.error:
+            raise RuntimeError(job.error)
+        return job.result
+
+    def state_json(self):
+        tools = [{"id": t["id"], "label": t["label"], "doc": t["doc"], "params": t["params"]} for t in TOOLS.values()]
+        sl = []
+        for s in CACHE.sliders:
+            d = dict(s)
+            d["label"] = SLIDER_LABELS.get(s["name"], s["name"])
+            sl.append(d)
+        return json.dumps({"version": CACHE.version, "status": CACHE.status, "bones": CACHE.bones, "bbox": CACHE.bbox, "sliders": sl, "groups": CACHE.groups, "pivots": CACHE.pivots,
+                           "tools": tools, "log": self.last_log, "link": VERSION, "overlay": OVERLAY["mode"], "overlay_bone": OVERLAY["bone"],
+                           "extra": {k: f() for k, f in EXTRA_STATE.items()}})
+
+    def start(self, open_browser=True):
+        link = self
+
+        class H(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.0"
+
+            def log_message(self, *a):
+                pass
+
+            def _ok_origin(self):
+                host = (self.headers.get("Host") or "").split(":")[0]
+                if host not in ("127.0.0.1", "localhost"):
+                    return False
+                org = self.headers.get("Origin")
+                if org and urlparse(org).hostname not in ("127.0.0.1", "localhost"):
+                    return False
+                return True
+
+            def _send(self, code, body_, ctype="application/json"):
+                self.send_response(code)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(body_)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(body_)
+
+            def _auth(self):
+                q = parse_qs(urlparse(self.path).query)
+                tok = self.headers.get("X-Token") or (q.get("t") or [""])[0]
+                return secrets.compare_digest(tok, link.token)
+
+            def do_GET(self):
+                if not self._ok_origin() or not self._auth():
+                    return self._send(403, b'{"error":"forbidden"}')
+                path = urlparse(self.path).path
+                if path == "/":
+                    with open(os.path.join(PKG_DIR, "web", "index.html"), "rb") as f:
+                        return self._send(200, f.read(), "text/html; charset=utf-8")
+                if path == "/api/state":
+                    return self._send(200, link.state_json().encode("utf-8"))
+                if path == "/api/mesh":
+                    return self._send(200, CACHE.mesh_bytes, "application/octet-stream")
+                self._send(404, b'{"error":"not found"}')
+
+            def do_POST(self):
+                if not self._ok_origin() or not self._auth():
+                    return self._send(403, b'{"error":"forbidden"}')
+                try:
+                    ln = int(self.headers.get("Content-Length") or 0)
+                    msg = json.loads(self.rfile.read(ln).decode("utf-8") or "{}")
+                    op = OPS.get(msg.get("op"))
+                    if op is None:
+                        return self._send(400, b'{"error":"unknown op"}')
+                    res = link.call(op, msg)
+                    link.last_log = res or ""
+                    CACHE.sig = None
+                    return self._send(200, json.dumps({"ok": True, "message": res}).encode("utf-8"))
+                except Exception as ex:
+                    link.last_log = "error: %s" % ex
+                    return self._send(200, json.dumps({"ok": False, "message": str(ex)}).encode("utf-8"))
+
+        last_err = None
+        for port in range(PORT, PORT + 20):
+            try:
+                self.server = ThreadingHTTPServer((HOST, port), H)
+                self.port = port
+                break
+            except OSError as ex:
+                last_err = ex
+        if self.server is None:
+            raise RuntimeError("could not open a port: %s" % last_err)
+        self.running = True
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        load_user_tools()
+        CACHE.sig = None
+        if not bpy.app.background:
+            bpy.app.timers.register(self.pump, first_interval=0.05, persistent=True)
+        if open_browser and not bpy.app.background:
+            webbrowser.open(self.url())
+        return self.url()
+
+    def url(self):
+        return "http://%s:%d/?t=%s" % (HOST, self.port, self.token)
+
+    def stop(self):
+        self.running = False
+        if self.server is not None:
+            try:
+                self.server.shutdown()
+                self.server.server_close()
+            except Exception:
+                pass
+        self.server = None
+
+
+def start(open_browser=True):
+    old = bpy.app.driver_namespace.get(NS_KEY)
+    if old is not None:
+        old.stop()
+    lk = Link()
+    bpy.app.driver_namespace[NS_KEY] = lk
+    url = lk.start(open_browser)
+    return lk, url
+
+
+OPS.update({"reload_tools": op_reload_tools, "run_tool": op_run_tool})

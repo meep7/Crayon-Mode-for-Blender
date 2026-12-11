@@ -1,0 +1,377 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Crayon Mode</title>
+<style>
+:root{color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;font:13px system-ui,sans-serif;background:#1b1d22;color:#d8dbe2;display:flex;height:100vh;overflow:hidden}
+#view{flex:1;position:relative;min-width:0}
+canvas{width:100%;height:100%;display:block;cursor:grab}
+canvas:active{cursor:grabbing}
+#side{width:340px;overflow-y:auto;background:#23262d;border-left:1px solid #343842;padding:12px}
+h3{margin:14px 0 6px;font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:#8d94a5}
+.row{display:flex;align-items:center;gap:8px;margin:5px 0}
+.row label{flex:0 0 120px;color:#c4c8d2}
+.row input[type=range]{flex:1}
+.row .val{flex:0 0 40px;text-align:right;color:#8d94a5;font-variant-numeric:tabular-nums}
+select{background:#2f3440;border:1px solid #444a58;color:#e6e8ee;padding:5px;border-radius:6px;font:inherit}
+button{background:#2f3440;border:1px solid #444a58;color:#e6e8ee;padding:6px 10px;border-radius:6px;cursor:pointer;font:inherit}
+button:hover{background:#3a4050}
+button.primary{background:#3b5bdb;border-color:#4c6ef5}
+.btns{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
+#dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:#e03131;margin-right:6px}
+#dot.ok{background:#37b24d}
+#log{margin-top:10px;padding:8px;background:#1b1d22;border-radius:6px;min-height:34px;color:#adb5c7;white-space:pre-wrap}
+.hint{color:#8d94a5;font-size:12px;margin:4px 0}
+#bar{position:absolute;left:10px;top:10px;display:flex;gap:6px;flex-wrap:wrap}
+#bar button{padding:4px 8px;font-size:12px}
+select{max-width:100%}
+.ramp{height:8px;border-radius:4px;background:linear-gradient(90deg,#00f,#0ff,#0f0,#ff0,#f00);margin:4px 0}
+.btns button.on{background:#3b5bdb;border-color:#4c6ef5}
+#gz{position:absolute;left:10px;bottom:10px;width:110px;height:110px;pointer-events:none}
+#vname{position:absolute;left:10px;top:44px;color:#8d94a5;font-size:12px;pointer-events:none}
+#help{position:absolute;left:10px;top:70px;background:#23262dee;border:1px solid #343842;border-radius:8px;padding:10px 14px;font-size:12px;line-height:1.7;max-width:420px}
+#help b{color:#e6e8ee}#help kbd{background:#2f3440;border:1px solid #444a58;border-radius:4px;padding:0 5px;font:11px monospace}
+.tool{border:1px solid #343842;border-radius:8px;padding:8px;margin:8px 0}
+.tool b{display:block;margin-bottom:4px}
+</style></head><body>
+<div id="view"><canvas id="c"></canvas>
+<canvas id="gz" width="110" height="110"></canvas><div id="vname"></div>
+<div id="bar">
+<button data-v="front" title="Numpad 1">Front</button><button data-v="back" title="Ctrl+Numpad 1">Back</button>
+<button data-v="right" title="Numpad 3 (the model faces +X, so this shows its face)">Right</button><button data-v="left" title="Ctrl+Numpad 3">Left</button>
+<button data-v="top" title="Numpad 7">Top</button><button data-v="bottom" title="Ctrl+Numpad 7">Bottom</button>
+<button id="bOrtho" title="Numpad 5">Persp</button><button id="bWire" title="Z">Wire</button><button id="bBones">Bones</button><button id="bFit" title="Home or Numpad .">Fit</button><button id="bHelp" title="?">Controls</button></div>
+<div id="help" style="display:none"></div></div>
+<div id="side">
+<div><span id="dot"></span><span id="stat">connecting...</span></div>
+<h3>Body shape</h3>
+<div class="hint">Sliders sit on top of your current mesh (shape keys named dz_*). 0 = your mesh as it is. These need the Deosin rig bone names; Group scale and Body composition work on any model.</div>
+<div class="btns"><button class="primary" id="bCreate">Create sliders from current mesh</button><button id="bReset">Reset</button><button id="bBake">Apply to mesh</button></div>
+<div id="sliders"></div>
+<h3>Group scale</h3>
+<div class="hint">Scale any vertex group (uses its weights as the falloff). 1.00 = unchanged.</div>
+<div class="row"><select id="gsSel" style="flex:1"></select><select id="gsPiv"><option value="centre">pivot: centre</option><option value="bone">pivot: bone head</option><option value="base">pivot: bottom</option><option value="top">pivot: top</option></select></div>
+<div class="btns"><button class="primary" id="bGsAdd">Add group</button><button id="bGsAll">Add all groups</button><button id="bGsReset">Reset scales</button></div>
+<div id="gsList"></div>
+<h3>Body composition (fat / muscle / bones)</h3>
+<div class="hint">Driven by vertex groups: <b>fat_*</b>, <b>muscle_*</b> and <b>bone_*</b>. Works on any model: paint the groups in Blender, or use a starter profile for a known model.</div>
+<div class="row"><label style="flex:0 0 52px">Target</label><select id="tgtSel" style="flex:1"></select></div>
+<div class="row"><select id="stSel" style="flex:1"></select><button id="bStarter" class="primary">Make starter groups</button></div>
+<div class="btns"><button id="bTemplate">Make empty template groups</button><button id="bCmBuild">Rebuild from groups</button></div>
+<div id="cmMaster"></div>
+<div class="btns" id="cmPresets"></div>
+<div class="btns"><button id="bRelBuild">Rebuild bones relief</button><button id="bRelEdit">Sculpt relief</button><button id="bCmReset">Reset</button><button id="bCmRemove">Remove keys</button></div>
+<details><summary>Fat and muscle regions</summary><div id="cmRegions"></div></details>
+<details><summary>Bone groups (what shows when lean)</summary><div id="cmBones"></div></details>
+<h3>Pose tester</h3>
+<div class="hint">Pose the rig and watch the real skinning in the mirror. Left-side poses are mirrored to the right.</div>
+<div id="poseBtns" class="btns"></div>
+<div class="row"><select id="animSel" style="flex:1"></select><button id="bPlay" class="primary">Play</button><button id="bStop">Stop</button></div>
+<div class="row"><label style="flex:0 0 60px">Speed</label><input id="animSpeed" type="range" min="0.25" max="2" step="0.05" value="1"><span class="val" id="animSpeedV">1.00</span></div>
+<div class="row"><select id="poseBone" style="flex:1"></select><label style="flex:0 0 auto"><input type="checkbox" id="poseMir" checked> mirror L/R</label></div>
+<div id="poseSliders"></div>
+<div class="btns"><button id="bPoseReset">Reset pose</button></div>
+<h3>Weights and skin check</h3>
+<div class="hint">Colour the model to find skinning problems. Works on the posed mesh.</div>
+<div class="btns" id="ovBtns"><button data-ov="none">Off</button><button data-ov="weights">Bone weights</button><button data-ov="stretch">Stretch</button><button data-ov="problems">Problems</button></div>
+<div class="row"><label style="flex:0 0 52px">Group</label><select id="ovBone" style="flex:1"></select></div>
+<div class="ramp"></div><div class="hint" id="ovLegend"></div>
+<div class="hint" id="wStats"></div>
+<div class="row"><label style="flex:0 0 70px">Smooth</label><select id="wsBone" style="flex:1"></select></div>
+<div class="row"><label style="flex:0 0 70px">Passes</label><input type="range" id="wsIt" min="1" max="10" step="1" value="2"><span class="val" id="wsItV">2</span></div>
+<div class="row"><label style="flex:0 0 70px">Strength</label><input type="range" id="wsSt" min="0.1" max="1" step="0.05" value="0.5"><span class="val" id="wsStV">0.50</span></div>
+<div class="btns"><button id="bWSmooth" class="primary">Smooth weights</button><button id="bWNorm">Normalize</button><button id="bWLimit">Limit to 4 bones</button><button id="bWFill">Fill unweighted</button></div>
+<h3>Your tools</h3>
+<div class="btns"><button id="bReload">Reload tools</button></div>
+<div id="tools"></div>
+<div id="log" style="position:sticky;top:0;z-index:5;background:#1b1d26;color:#ffd479;padding:2px 6px;min-height:0"></div>
+</div>
+<script>
+const TOKEN=new URLSearchParams(location.search).get('t')||'';
+const H={'X-Token':TOKEN};
+const $=id=>document.getElementById(id);
+const logEl=$('log');
+function log(m){logEl.textContent=m||''}
+async function api(op,extra){
+  const r=await fetch('/api/cmd?t='+TOKEN,{method:'POST',headers:{'X-Token':TOKEN,'Content-Type':'application/json'},body:JSON.stringify(Object.assign({op},extra||{}))});
+  let j={}; try{j=await r.json()}catch(e){j={ok:false,message:'bad reply from Blender (HTTP '+r.status+')'}}
+  if(j.error==='unknown op'||r.status===400) j.message='Blender is running an OLD copy of the add-on (it does not know "'+op+'"). Replace the crayon_mode folder, then restart Blender.';
+  else if(j.error) j.message='error: '+j.error;
+  if(j.message) log(j.message); else if(j.ok===false) log('failed: '+op);
+  return j;
+}
+// ---------------- tiny matrix helpers (column-major, like WebGL)
+function mul(a,b){const o=new Float32Array(16);for(let c=0;c<4;c++)for(let r=0;r<4;r++){let s=0;for(let k=0;k<4;k++)s+=a[k*4+r]*b[c*4+k];o[c*4+r]=s}return o}
+function persp(f,a,n,fa){const t=1/Math.tan(f/2),o=new Float32Array(16);o[0]=t/a;o[5]=t;o[10]=(fa+n)/(n-fa);o[11]=-1;o[14]=2*fa*n/(n-fa);return o}
+function look(e,c,u){let z=[e[0]-c[0],e[1]-c[1],e[2]-c[2]];let l=Math.hypot(...z);z=z.map(v=>v/l);
+  let x=[u[1]*z[2]-u[2]*z[1],u[2]*z[0]-u[0]*z[2],u[0]*z[1]-u[1]*z[0]];l=Math.hypot(...x);x=x.map(v=>v/l);
+  const y=[z[1]*x[2]-z[2]*x[1],z[2]*x[0]-z[0]*x[2],z[0]*x[1]-z[1]*x[0]];
+  return new Float32Array([x[0],y[0],z[0],0,x[1],y[1],z[1],0,x[2],y[2],z[2],0,-(x[0]*e[0]+x[1]*e[1]+x[2]*e[2]),-(y[0]*e[0]+y[1]*e[1]+y[2]*e[2]),-(z[0]*e[0]+z[1]*e[1]+z[2]*e[2]),1])}
+// ---------------- WebGL
+const cv=$('c'),gl=cv.getContext('webgl',{antialias:true});
+function prog(vs,fs){const p=gl.createProgram();for(const [t,s] of [[gl.VERTEX_SHADER,vs],[gl.FRAGMENT_SHADER,fs]]){const sh=gl.createShader(t);gl.shaderSource(sh,s);gl.compileShader(sh);if(!gl.getShaderParameter(sh,gl.COMPILE_STATUS))console.error(gl.getShaderInfoLog(sh));gl.attachShader(p,sh)}gl.linkProgram(p);return p}
+const pMesh=prog(`attribute vec3 p;attribute vec3 n;attribute float h;uniform mat4 mvp;uniform mat4 view;varying vec3 vn;varying float vh;void main(){vn=mat3(view)*n;vh=h;gl_Position=mvp*vec4(p,1.);}`,
+`precision mediump float;varying vec3 vn;varying float vh;uniform vec3 col;uniform float ov;vec3 ramp(float t){t=clamp(t,0.,1.);if(t<.25)return mix(vec3(0.,0.,1.),vec3(0.,1.,1.),t*4.);if(t<.5)return mix(vec3(0.,1.,1.),vec3(0.,1.,0.),(t-.25)*4.);if(t<.75)return mix(vec3(0.,1.,0.),vec3(1.,1.,0.),(t-.5)*4.);return mix(vec3(1.,1.,0.),vec3(1.,0.,0.),(t-.75)*4.);}void main(){vec3 n=normalize(vn);float d=max(dot(n,normalize(vec3(.4,.5,.8))),0.)*.7+max(dot(n,normalize(vec3(-.6,-.2,.5))),0.)*.25;float r=pow(1.-max(n.z,0.),3.)*.25;vec3 bc=ov>.5?ramp(vh):col;gl_FragColor=vec4(bc*(.45+d*.75)+r*(1.-ov),1.);}`);
+const pLine=prog(`attribute vec3 p;uniform mat4 mvp;void main(){gl_Position=mvp*vec4(p,1.);}`,`precision mediump float;uniform vec4 col;void main(){gl_FragColor=col;}`);
+let ovOn=false,mesh=null,wire=false,showBones=true,bones=[],bbox=[-1,-1,0,1,1,2],ortho=false;
+let cam={yaw:0.6,pitch:0.15,dist:4,tx:0,ty:0,tz:1,name:'User'};
+const FOV=0.7,EPS=1e-3,HP=Math.PI/2-EPS;
+// Blender axes: X right in Front view, Y into the screen, Z up. The Deosin faces +X, so Blender's Right view (3) shows its face.
+const VIEWS={front:[-Math.PI/2,0,'Front'],back:[Math.PI/2,0,'Back'],right:[0,0,'Right'],left:[Math.PI,0,'Left'],
+  top:[-Math.PI/2,HP,'Top'],bottom:[-Math.PI/2,-HP,'Bottom']};
+function fit(){const [a,b,c,d,e,f]=bbox;cam.tx=(a+d)/2;cam.ty=(b+e)/2;cam.tz=(c+f)/2;cam.dist=Math.max(d-a,e-b,f-c)*1.5}
+function setView(k){const v=VIEWS[k];cam.yaw=v[0];cam.pitch=v[1];cam.name=v[2];ortho=true;draw()}
+function viewVecs(){ // camera right/up/forward in world space (turntable camera, Z up)
+  const cp=Math.cos(cam.pitch),sp=Math.sin(cam.pitch);
+  const f=[-cp*Math.cos(cam.yaw),-cp*Math.sin(cam.yaw),-sp];
+  let r=[f[1],-f[0],0];const l=Math.hypot(r[0],r[1])||1;r=[r[0]/l,r[1]/l,0];
+  const u=[r[1]*f[2]-r[2]*f[1],r[2]*f[0]-r[0]*f[2],r[0]*f[1]-r[1]*f[0]];
+  return {r,u,f}}
+function pan(dx,dy){ // dx,dy in screen pixels: the model follows the mouse
+  const h=cv.clientHeight||1;const s=(ortho?cam.dist*Math.tan(FOV/2)*2:cam.dist*Math.tan(FOV/2)*2)/h;const {r,u}=viewVecs();
+  cam.tx-=r[0]*dx*s-u[0]*dy*s;cam.ty-=r[1]*dx*s-u[1]*dy*s;cam.tz-=r[2]*dx*s-u[2]*dy*s;cam.name='User'}
+function orbit(dx,dy){cam.yaw-=dx*0.008;cam.pitch=Math.max(-HP,Math.min(HP,cam.pitch+dy*0.008));cam.name='User'}
+function zoom(f){cam.dist=Math.max(0.05,Math.min(500,cam.dist*f))}
+document.querySelectorAll('[data-v]').forEach(b=>b.onclick=()=>setView(b.dataset.v));
+$('bWire').onclick=()=>{wire=!wire;draw()};$('bBones').onclick=()=>{showBones=!showBones;draw()};$('bFit').onclick=()=>{fit();draw()};
+$('bOrtho').onclick=()=>{ortho=!ortho;draw()};
+const HELP=`<b>Mouse (like Blender)</b><br><kbd>Middle drag</kbd> orbit &nbsp; <kbd>Shift</kbd>+<kbd>Middle drag</kbd> pan &nbsp; <kbd>Ctrl</kbd>+<kbd>Middle drag</kbd> zoom<br>
+<kbd>Wheel</kbd> zoom &nbsp; <kbd>Shift</kbd>+<kbd>Wheel</kbd> pan up/down &nbsp; <kbd>Ctrl</kbd>+<kbd>Wheel</kbd> pan left/right<br>
+No middle button: <kbd>Alt</kbd>+<kbd>Left drag</kbd> orbit, <kbd>Alt</kbd>+<kbd>Shift</kbd>+<kbd>Left drag</kbd> pan, <kbd>Alt</kbd>+<kbd>Ctrl</kbd>+<kbd>Left drag</kbd> zoom.<br>
+Extras: <kbd>Left drag</kbd> also orbits, <kbd>Right drag</kbd> pans (nothing is selectable here).<br>
+<b>Keys</b> (numpad, or the number row)<br>
+<kbd>1</kbd> Front <kbd>3</kbd> Right <kbd>7</kbd> Top, with <kbd>Ctrl</kbd> = Back / Left / Bottom<br>
+<kbd>2</kbd> <kbd>4</kbd> <kbd>6</kbd> <kbd>8</kbd> orbit in steps, <kbd>Ctrl</kbd>+those pan, <kbd>+</kbd> <kbd>-</kbd> zoom<br>
+<kbd>5</kbd> perspective / orthographic &nbsp; <kbd>Home</kbd> or <kbd>.</kbd> frame the model &nbsp; <kbd>Z</kbd> wireframe<br>
+Blender's Right view (3) shows the Deosin's face because it looks along +X.`;
+$('help').innerHTML=HELP;$('bHelp').onclick=()=>{const e=$('help');e.style.display=e.style.display==='none'?'block':'none'};
+let drag=null;
+cv.onmousedown=e=>{e.preventDefault();document.activeElement&&document.activeElement.blur&&document.activeElement.blur();
+  let mode='orbit';
+  if(e.button===1){mode=e.shiftKey?'pan':(e.ctrlKey?'zoom':'orbit')}
+  else if(e.button===0){mode=e.altKey?(e.shiftKey?'pan':(e.ctrlKey?'zoom':'orbit')):'orbit'}
+  else if(e.button===2){mode='pan'}
+  drag={x:e.clientX,y:e.clientY,mode}};
+window.onmouseup=()=>drag=null;
+window.onmousemove=e=>{if(!drag)return;const dx=e.clientX-drag.x,dy=e.clientY-drag.y;drag.x=e.clientX;drag.y=e.clientY;
+  if(drag.mode==='pan')pan(dx,dy);else if(drag.mode==='zoom')zoom(Math.exp(dy*0.01));else orbit(dx,dy);draw()};
+cv.onwheel=e=>{e.preventDefault();const d=Math.sign(e.deltaY)*Math.min(Math.abs(e.deltaY),120);
+  if(e.shiftKey)pan(0,-d*0.5);else if(e.ctrlKey)pan(-d*0.5,0);else zoom(Math.exp(d*0.0015));draw()};
+cv.oncontextmenu=e=>e.preventDefault();
+window.onkeydown=e=>{
+  const t=e.target;if(t&&(t.tagName==='SELECT'||(t.tagName==='INPUT'&&t.type!=='range')||t.tagName==='TEXTAREA'))return;
+  const c=e.code,ctrl=e.ctrlKey||e.metaKey;let ok=true;
+  if(/^(Numpad|Digit)\d$/.test(c)||c==='NumpadDecimal'||c==='Period'||c==='Home'||c==='NumpadAdd'||c==='NumpadSubtract'||c==='Equal'||c==='Minus'||c==='KeyZ'||c==='Slash'){
+    if(c==='Digit1'||c==='Numpad1')setView(ctrl?'back':'front');
+    else if(c==='Digit3'||c==='Numpad3')setView(ctrl?'left':'right');
+    else if(c==='Digit7'||c==='Numpad7')setView(ctrl?'bottom':'top');
+    else if(c==='Digit5'||c==='Numpad5'){ortho=!ortho;draw()}
+    else if(c==='Digit4'||c==='Numpad4'){ctrl?pan(60,0):orbit(-15/0.458,0);draw()}
+    else if(c==='Digit6'||c==='Numpad6'){ctrl?pan(-60,0):orbit(15/0.458,0);draw()}
+    else if(c==='Digit8'||c==='Numpad8'){ctrl?pan(0,60):orbit(0,-15/0.458);draw()}
+    else if(c==='Digit2'||c==='Numpad2'){ctrl?pan(0,-60):orbit(0,15/0.458);draw()}
+    else if(c==='NumpadAdd'||c==='Equal'){zoom(0.85);draw()}
+    else if(c==='NumpadSubtract'||c==='Minus'){zoom(1/0.85);draw()}
+    else if(c==='Home'||c==='NumpadDecimal'||c==='Period'){fit();draw()}
+    else if(c==='KeyZ'){wire=!wire;draw()}
+    else ok=false;
+  }else if(e.key==='?'){$('bHelp').click()}else ok=false;
+  if(ok)e.preventDefault()};
+function drawGizmo(V){
+  const g=$('gz'),x=g.getContext('2d');x.clearRect(0,0,110,110);const cx=55,cy=55,L=36;
+  const ax=[['X',[1,0,0],'#e8505b'],['Y',[0,1,0],'#6fcf4a'],['Z',[0,0,1],'#4a8fe8']];
+  const pr=ax.map(([n,v,col])=>{const sx=V[0]*v[0]+V[4]*v[1]+V[8]*v[2],sy=V[1]*v[0]+V[5]*v[1]+V[9]*v[2],sz=V[2]*v[0]+V[6]*v[1]+V[10]*v[2];return {n,col,sx,sy,sz}}).sort((a,b)=>a.sz-b.sz);
+  x.font='bold 12px system-ui';x.textAlign='center';x.textBaseline='middle';
+  pr.forEach(p=>{const px=cx+p.sx*L,py=cy-p.sy*L;x.strokeStyle=p.col;x.lineWidth=2;x.beginPath();x.moveTo(cx,cy);x.lineTo(px,py);x.stroke();
+    x.fillStyle=p.col;x.beginPath();x.arc(px,py,8,0,7);x.fill();x.fillStyle='#10131a';x.fillText(p.n,px,py+0.5)})}
+function setMesh(buf){
+  const dv=new DataView(buf);const n=dv.getUint32(0,true),nt=dv.getUint32(4,true);
+  const P=new Float32Array(buf,8,n*3),N=new Float32Array(buf,8+n*12,n*3),I=new Uint32Array(buf,8+n*24,nt*3),Hh=new Float32Array(buf,8+n*24+nt*12,n);
+  if(!mesh||mesh.n!==n||mesh.nt!==nt){
+    mesh={n,nt,pb:gl.createBuffer(),nb:gl.createBuffer(),hb:gl.createBuffer(),ib:gl.createBuffer(),eb:gl.createBuffer()};
+    gl.getExtension('OES_element_index_uint');
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,mesh.ib);gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,I,gl.STATIC_DRAW);
+    const es=new Set(),ed=[];for(let t=0;t<nt;t++)for(let k=0;k<3;k++){const a=I[t*3+k],b=I[t*3+(k+1)%3];const key=a<b?a*65536*4+b:b*65536*4+a;if(!es.has(key)){es.add(key);ed.push(a,b)}}
+    mesh.ne=ed.length;gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,mesh.eb);gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,new Uint32Array(ed),gl.STATIC_DRAW);
+  }
+  gl.bindBuffer(gl.ARRAY_BUFFER,mesh.pb);gl.bufferData(gl.ARRAY_BUFFER,P,gl.DYNAMIC_DRAW);
+  gl.bindBuffer(gl.ARRAY_BUFFER,mesh.nb);gl.bufferData(gl.ARRAY_BUFFER,N,gl.DYNAMIC_DRAW);
+  gl.bindBuffer(gl.ARRAY_BUFFER,mesh.hb);gl.bufferData(gl.ARRAY_BUFFER,Hh,gl.DYNAMIC_DRAW);
+}
+function draw(){
+  const w=cv.clientWidth,h=cv.clientHeight;if(cv.width!==w||cv.height!==h){cv.width=w;cv.height=h}
+  gl.viewport(0,0,w,h);gl.clearColor(.105,.113,.137,1);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);gl.enable(gl.DEPTH_TEST);
+  if(!mesh){return}
+  // Blender: X forward, Y side, Z up. yaw 0 = looking at the front (camera on +X)
+  const cp=Math.cos(cam.pitch),sp=Math.sin(cam.pitch);
+  const eye=[cam.tx+cam.dist*cp*Math.cos(cam.yaw),cam.ty+cam.dist*cp*Math.sin(cam.yaw),cam.tz+cam.dist*sp];
+  const V=look(eye,[cam.tx,cam.ty,cam.tz],[0,0,1]);
+  const hh=cam.dist*Math.tan(FOV/2);
+  let Pm;if(ortho){Pm=new Float32Array(16);Pm[0]=1/(hh*w/h);Pm[5]=1/hh;Pm[10]=-2/(cam.dist*100);Pm[14]=0;Pm[15]=1}else Pm=persp(FOV,w/h,cam.dist*0.02,cam.dist*20);
+  const M=mul(Pm,V);drawGizmo(V);$('vname').textContent=(cam.name==='User'?'User ':cam.name+' ')+(ortho?'Orthographic':'Perspective');$('bOrtho').textContent=ortho?'Ortho':'Persp';
+  gl.useProgram(pMesh);
+  gl.uniformMatrix4fv(gl.getUniformLocation(pMesh,'mvp'),false,M);gl.uniformMatrix4fv(gl.getUniformLocation(pMesh,'view'),false,V);
+  gl.uniform3f(gl.getUniformLocation(pMesh,'col'),.62,.66,.72);
+  let a=gl.getAttribLocation(pMesh,'p');gl.bindBuffer(gl.ARRAY_BUFFER,mesh.pb);gl.enableVertexAttribArray(a);gl.vertexAttribPointer(a,3,gl.FLOAT,false,0,0);
+  a=gl.getAttribLocation(pMesh,'n');gl.bindBuffer(gl.ARRAY_BUFFER,mesh.nb);gl.enableVertexAttribArray(a);gl.vertexAttribPointer(a,3,gl.FLOAT,false,0,0);
+  gl.uniform1f(gl.getUniformLocation(pMesh,'ov'),ovOn?1:0);
+  a=gl.getAttribLocation(pMesh,'h');gl.bindBuffer(gl.ARRAY_BUFFER,mesh.hb);gl.enableVertexAttribArray(a);gl.vertexAttribPointer(a,1,gl.FLOAT,false,0,0);
+  gl.enable(gl.POLYGON_OFFSET_FILL);gl.polygonOffset(1,1);
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,mesh.ib);gl.drawElements(gl.TRIANGLES,mesh.nt*3,gl.UNSIGNED_INT,0);
+  gl.disable(gl.POLYGON_OFFSET_FILL);
+  gl.useProgram(pLine);gl.uniformMatrix4fv(gl.getUniformLocation(pLine,'mvp'),false,M);
+  a=gl.getAttribLocation(pLine,'p');gl.bindBuffer(gl.ARRAY_BUFFER,mesh.pb);gl.enableVertexAttribArray(a);gl.vertexAttribPointer(a,3,gl.FLOAT,false,0,0);
+  if(wire){gl.uniform4f(gl.getUniformLocation(pLine,'col'),.05,.06,.08,.55);gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,mesh.eb);gl.drawElements(gl.LINES,mesh.ne,gl.UNSIGNED_INT,0)}
+  if(showBones&&bones.length){
+    const L=new Float32Array(bones.length*6);bones.forEach((b,i)=>{L.set(b.h,i*6);L.set(b.t,i*6+3)});
+    const bb=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,bb);gl.bufferData(gl.ARRAY_BUFFER,L,gl.STREAM_DRAW);gl.vertexAttribPointer(a,3,gl.FLOAT,false,0,0);
+    gl.disable(gl.DEPTH_TEST);gl.uniform4f(gl.getUniformLocation(pLine,'col'),1,.62,.1,1);gl.drawArrays(gl.LINES,0,bones.length*2);gl.enable(gl.DEPTH_TEST);gl.deleteBuffer(bb)}
+}
+window.onresize=draw;
+// ---------------- panels
+let lastVersion=-1,busy={},toolSig='',sliderSig='';
+function slider(parent,id,label,min,max,step,val,onInput,fmt,off){
+  const D=off||0;
+  const r=document.createElement('div');r.className='row';
+  r.innerHTML='<label></label><input type="range"><span class="val"></span>';
+  r.children[0].textContent=label;const inp=r.children[1],v=r.children[2];inp.min=min;inp.max=max;inp.step=step;inp.value=val;v.textContent=(+val+D).toFixed(fmt||2);
+  inp.id=id;inp.dataset.off=D;inp.oninput=()=>{v.textContent=(+inp.value+D).toFixed(fmt||2);busy[id]=Date.now();onInput(+inp.value)};
+  inp.onchange=()=>{busy[id]=0};
+  parent.appendChild(r);return inp}
+let pending={};
+function sendSlider(name,val){pending[name]=val;if(sendSlider.t)return;sendSlider.t=setTimeout(async()=>{sendSlider.t=null;const p=pending;pending={};for(const k in p)await api('set',{name:k,value:p[k]})},60)}
+function syncSlider(s){const el=$('s_'+s.name);if(el&&(Date.now()-(busy['s_'+s.name]||0))>600&&Math.abs(+el.value-s.value)>1e-4){el.value=s.value;el.nextSibling.textContent=(s.value+(+el.dataset.off||0)).toFixed(2)}}
+function renderSliders(all,groups,pivots){
+  const list=all.filter(s=>s.name.startsWith('dz_'));
+  const sig=list.map(s=>s.name).join(',');const box=$('sliders');
+  if(sig!==sliderSig){sliderSig=sig;box.innerHTML='';list.forEach(s=>slider(box,'s_'+s.name,s.label,s.min,s.max,0.01,s.value,v=>sendSlider(s.name,v)))}
+  else list.forEach(syncSlider);
+  renderGroups(all.filter(s=>s.name.startsWith('gs_')),groups||[],pivots||{})}
+let gsSig='',gsOptSig='';
+const AX=[['u','Uniform'],['z','Length (up/down)'],['y','Width (left/right)'],['x','Depth (front/back)']];
+function renderGroups(keys,groups,pivots){
+  const sel=$('gsSel');const osig=groups.join(',');
+  if(osig!==gsOptSig){const cur=sel.value;gsOptSig=osig;sel.innerHTML='';groups.forEach(g=>{const o=document.createElement('option');o.value=o.textContent=g;sel.appendChild(o)});if(groups.includes(cur))sel.value=cur}
+  const byG={};keys.forEach(k=>{const i=k.name.lastIndexOf('__');const g=k.name.slice(3,i),ax=k.name.slice(i+2);(byG[g]=byG[g]||{})[ax]=k});
+  const names=Object.keys(byG);const sig=names.join(',');const box=$('gsList');
+  if(sig!==gsSig){gsSig=sig;box.innerHTML='';
+    names.forEach(g=>{const d=document.createElement('div');d.className='tool';
+      const hd=document.createElement('div');hd.className='row';const t=document.createElement('b');t.style.flex='1';t.textContent=g+(pivots[g]?'  ('+pivots[g]+')':'');
+      const rm=document.createElement('button');rm.textContent='Remove';rm.onclick=()=>api('gs_remove',{group:g});hd.appendChild(t);hd.appendChild(rm);d.appendChild(hd);
+      AX.forEach(([ax,lab])=>{const k=byG[g][ax];if(k)slider(d,'s_'+k.name,lab,k.min,k.max,0.01,k.value,v=>sendSlider(k.name,v),2,1)});
+      box.appendChild(d)});
+    if(!names.length)box.innerHTML='<div class="hint">No groups added yet. Pick one above, or press Add all groups.</div>'}
+  else keys.forEach(syncSlider)}
+function renderTools(list){
+  const sig=JSON.stringify(list);if(sig===toolSig)return;toolSig=sig;const box=$('tools');box.innerHTML='';
+  if(!list.length){box.innerHTML='<div class="hint">No tools yet. Put a .py file in the tools folder (see tools/example_widen.py in the add-on folder), or make a Blender text block named tool_something. Saved files reload by themselves.</div>';return}
+  list.forEach(t=>{const d=document.createElement('div');d.className='tool';const b=document.createElement('b');b.textContent=t.label;d.appendChild(b);
+    if(t.doc){const h=document.createElement('div');h.className='hint';h.textContent=t.doc;d.appendChild(h)}
+    const vals={};let live=false;
+    const run=()=>api('run_tool',{id:t.id,values:vals});
+    (t.params||[]).forEach(p=>{
+      if(p.type==='bool'){vals[p.name]=!!p.default;const r=document.createElement('div');r.className='row';const l=document.createElement('label');l.textContent=p.label||p.name;const c=document.createElement('input');c.type='checkbox';c.checked=!!p.default;c.onchange=()=>{vals[p.name]=c.checked};r.appendChild(l);r.appendChild(c);d.appendChild(r)}
+      else if(p.type==='button'){const bt=document.createElement('button');bt.textContent=p.label||p.name;bt.onclick=()=>{vals[p.name]=true;run().then(()=>{vals[p.name]=false})};d.appendChild(bt)}
+      else{vals[p.name]=p.default;const isI=p.type==='int';slider(d,'t_'+t.id+'_'+p.name,p.label||p.name,p.min,p.max,isI?1:(p.step||0.01),p.default,v=>{vals[p.name]=v;if(p.live){if(run.t)return;run.t=setTimeout(()=>{run.t=null;run()},80)}},isI?0:2)}
+    });
+    const rb=document.createElement('button');rb.className='primary';rb.textContent='Run';rb.onclick=run;d.appendChild(rb);box.appendChild(d)})}
+$('bCreate').onclick=()=>api('create_sliders');$('bReset').onclick=()=>api('reset');
+$('bBake').onclick=()=>{if(confirm('Apply the sliders to the mesh? The dz_ shape keys are removed afterwards.'))api('bake')};
+$('bReload').onclick=()=>api('reload_tools');
+$('bGsAdd').onclick=()=>{const g=$('gsSel').value;if(g)api('gs_add',{groups:[g],pivot:$('gsPiv').value})};
+$('bGsAll').onclick=()=>api('gs_add',{groups:['*'],pivot:$('gsPiv').value});
+$('bGsReset').onclick=()=>api('gs_reset');
+
+// ---------------- pose tester + weights panels
+let poseSig='',poseBoneSel='',animFast=false;
+const ROT=[['rx','Swing sideways',-180,180,1],['ry','Tip forward / back',-180,180,1],['rz','Twist',-180,180,1],['tx','Move front/back (m)',-0.6,0.6,0.01],['ty','Move left/right (m)',-0.6,0.6,0.01],['tz','Move up/down (m)',-0.6,0.6,0.01]];
+const IDX={rx:0,ry:1,rz:2,tx:3,ty:4,tz:5};
+function fillSelect(sel,list,first){const cur=sel.value;sel.innerHTML='';if(first){const o=document.createElement('option');o.value=first[0];o.textContent=first[1];sel.appendChild(o)}list.forEach(g=>{const o=document.createElement('option');o.value=o.textContent=g;sel.appendChild(o)});if([...sel.options].some(o=>o.value===cur))sel.value=cur}
+function renderPose(p,ovBone,ovMode,wstats,names){
+  const sig=p.presets.join(',')+'|'+p.anims.join(',')+'|'+p.bone_names.join(',');
+  if(sig!==poseSig){poseSig=sig;
+    const box=$('poseBtns');box.innerHTML='';p.presets.forEach(n=>{const b=document.createElement('button');b.textContent=n;b.onclick=()=>api('pose_preset',{name:n});box.appendChild(b)});
+    fillSelect($('animSel'),p.anims);fillSelect($('poseBone'),p.bone_names);fillSelect($('wsBone'),p.bone_names,['*','all bones']);
+    
+    poseBoneSel='';}
+  const bone=$('poseBone').value;
+  if(bone!==poseBoneSel){poseBoneSel=bone;const box=$('poseSliders');box.innerHTML='';
+    ROT.forEach(([k,lab,mn,mx,st])=>slider(box,'p_'+k,lab,mn,mx,st,0,v=>sendPose(k,v),st<1?2:0))}
+  const vals=p.bones[bone]||[0,0,0,0,0,0];
+  ROT.forEach(([k])=>{const el=$('p_'+k);if(el&&(Date.now()-(busy['p_'+k]||0))>600){const v=vals[IDX[k]]||0;if(Math.abs(+el.value-v)>1e-3){el.value=v;el.nextSibling.textContent=v.toFixed(k.startsWith('t')?2:0)}}});
+  $('animSpeedV').textContent=(+$('animSpeed').value).toFixed(2);
+  document.querySelectorAll('#poseBtns button').forEach(b=>b.classList.toggle('on',b.textContent===p.preset));
+  $('bPlay').textContent=p.anim?('Playing  ('+p.fps+' fps)'):'Play';
+  animFast=!!p.anim;
+  document.querySelectorAll('#ovBtns button').forEach(b=>b.classList.toggle('on',b.dataset.ov===ovMode));
+  $('ovLegend').textContent={none:'',weights:'Weights of '+ovBone+': blue = 0, red = 1.',stretch:'Stretch: blue = fine, red = stretched or squashed by 40% or more.',problems:'Red = no weights, orange = more than 4 bones, yellow = weights do not add up to 1.'}[ovMode]||'';
+  ovOn=ovMode!=='none';
+  $('wStats').textContent=wstats&&wstats.text?('Skin check: '+wstats.text):''}
+let ppend={};function sendPose(k,v){ppend[k]=v;if(sendPose.t)return;sendPose.t=setTimeout(async()=>{sendPose.t=null;const q=ppend;ppend={};for(const kk in q)await api('pose_bone',{bone:$('poseBone').value,i:IDX[kk],value:q[kk],mirror:$('poseMir').checked})},60)}
+$('poseBone').onchange=()=>{poseSig+='x'};
+$('bPlay').onclick=()=>api('pose_play',{name:$('animSel').value,speed:+$('animSpeed').value});
+$('bStop').onclick=()=>api('pose_play',{name:null});
+$('animSpeed').oninput=()=>{$('animSpeedV').textContent=(+$('animSpeed').value).toFixed(2);api('pose_speed',{value:+$('animSpeed').value})};
+$('bPoseReset').onclick=()=>api('pose_reset');
+document.querySelectorAll('#ovBtns button').forEach(b=>b.onclick=()=>api('wt_overlay',{mode:b.dataset.ov,bone:$('ovBone').value}));
+$('ovBone').onchange=()=>api('wt_overlay',{mode:'weights',bone:$('ovBone').value});
+$('wsIt').oninput=()=>$('wsItV').textContent=$('wsIt').value;$('wsSt').oninput=()=>$('wsStV').textContent=(+$('wsSt').value).toFixed(2);
+$('bWSmooth').onclick=()=>api('wt_smooth',{bone:$('wsBone').value,iterations:+$('wsIt').value,strength:+$('wsSt').value});
+$('bWNorm').onclick=()=>api('wt_normalize');$('bWLimit').onclick=()=>api('wt_limit',{max:4});$('bWFill').onclick=()=>api('wt_fix_unweighted');
+
+// ---------------- body composition
+let cmSig='',cmMasterBuilt=false,tgtSig='';
+const CM_PRESETS=[['Skeletal',-1,-1],['Lean',-0.7,0.2],['Athletic',-0.5,0.7],['Average',0,0],['Heavy',0.7,0],['Obese',1,-0.3],['Bodybuilder',-0.6,1]];
+function numInput(val,step,w,onch){const i=document.createElement('input');i.type='number';i.value=val;i.step=step;i.style.cssText='width:'+w+'px;background:#1b1d22;color:#d8dbe2;border:1px solid #444a58;border-radius:4px;padding:2px';i.onchange=()=>onch(+i.value);return i}
+function renderComp(c,groups){
+  if(!c||!c.meshes)return;
+  const tsig=c.meshes.join(',')+'|'+c.target;
+  if(tsig!==tgtSig){tgtSig=tsig;const t=$('tgtSel');t.innerHTML='';c.meshes.forEach(m=>{const o=document.createElement('option');o.value=o.textContent=m;t.appendChild(o)});t.value=c.target}
+  const ssig=c.starters.map(s=>s.name).join(',');if(ssig!==$('stSel').dataset.sig){$('stSel').dataset.sig=ssig;fillSelect($('stSel'),c.starters.map(s=>s.name))}
+  if(!cmMasterBuilt){cmMasterBuilt=true;const box=$('cmMaster');
+    slider(box,'cm_fat','Fat',-1,1,0.01,c.fat,v=>sendCm({fat:v}));slider(box,'cm_muscle','Muscle',-1,1,0.01,c.muscle,v=>sendCm({muscle:v}));slider(box,'cm_relief','Bones show',0,1.5,0.01,c.relief,v=>sendCm({relief:v}));
+    const pb=$('cmPresets');CM_PRESETS.forEach(([n,f,m])=>{const b=document.createElement('button');b.textContent=n;b.onclick=()=>api('cm_set',{fat:f,muscle:m});pb.appendChild(b)})}
+  [['cm_fat',c.fat],['cm_muscle',c.muscle],['cm_relief',c.relief]].forEach(([id,v])=>{const el=$(id);if(el&&(Date.now()-(busy[id]||0))>600&&Math.abs(+el.value-v)>1e-4){el.value=v;el.nextSibling.textContent=(+v).toFixed(2)}});
+  $('bRelEdit').textContent=c.editing?'Done sculpting':'Sculpt relief';$('bRelEdit').classList.toggle('on',!!c.editing);
+  const sig=JSON.stringify([c.regions.map(r=>[r.name,r.cm,r.dir,r.built]),c.relief]);
+  if(sig!==cmSig){cmSig=sig;
+    const rb=$('cmRegions');rb.innerHTML='';
+    if(!c.regions.length)rb.innerHTML='<div class="hint">No fat_/muscle_ groups yet.</div>';
+    c.regions.forEach(r=>{const d=document.createElement('div');d.className='tool';
+      const hd=document.createElement('div');hd.className='row';const t=document.createElement('b');t.style.flex='1';t.textContent=r.name+(r.built?'':'  (not built)');
+      const sh=document.createElement('button');sh.textContent='Show';sh.onclick=()=>api('wt_overlay',{mode:'weights',bone:r.name});hd.appendChild(t);hd.appendChild(sh);d.appendChild(hd);
+      slider(d,'cmm_'+r.name,'Strength',0,2,0.01,r.mult,v=>sendCm({group:r.name,mult:v}));
+      const row=document.createElement('div');row.className='row';const l=document.createElement('label');l.style.flex='0 0 120px';l.textContent='Thickness (cm)';row.appendChild(l);row.appendChild(numInput(r.cm,0.1,70,v=>api('cm_T',{group:r.name,cm:v})));d.appendChild(row);
+      const row2=document.createElement('div');row2.className='row';const l2=document.createElement('label');l2.style.flex='0 0 120px';l2.textContent='Direction';row2.appendChild(l2);
+      const di=document.createElement('input');di.type='text';di.value=r.dir;di.title='normal  or  radial:bone1,bone2 (pushes away from those bones)';di.style.cssText='flex:1;background:#1b1d22;color:#d8dbe2;border:1px solid #444a58;border-radius:4px;padding:2px;min-width:0';di.onchange=()=>api('cm_dir',{group:r.name,dir:di.value});row2.appendChild(di);d.appendChild(row2);
+      rb.appendChild(d)});
+    const bb=$('cmBones');bb.innerHTML='';
+    if(!c.bones.length)bb.innerHTML='<div class="hint">No bone_ groups yet.</div>';
+    c.bones.forEach(g=>{const s=c.relief[g]||{};const d=document.createElement('div');d.className='tool';
+      const hd=document.createElement('div');hd.className='row';const t=document.createElement('b');t.style.flex='1';t.textContent=g;
+      const sh=document.createElement('button');sh.textContent='Show';sh.onclick=()=>api('wt_overlay',{mode:'weights',bone:g});hd.appendChild(t);hd.appendChild(sh);d.appendChild(hd);
+      const row=document.createElement('div');row.className='row';
+      const sel=document.createElement('select');['bump','hollow','ridges'].forEach(o=>{const op=document.createElement('option');op.value=op.textContent=o;sel.appendChild(op)});sel.value=s.style||'bump';sel.onchange=()=>api('cm_relief_style',{group:g,style:sel.value});row.appendChild(sel);
+      const l=document.createElement('label');l.style.flex='0 0 auto';l.textContent='size mm';row.appendChild(l);row.appendChild(numInput(((s.amp||0.004)*1000).toFixed(1),0.5,56,v=>api('cm_relief_style',{group:g,amp:v/1000})));
+      if(s.style==='ridges'){const l2=document.createElement('label');l2.style.flex='0 0 auto';l2.textContent='gap cm';row.appendChild(l2);row.appendChild(numInput(((s.wave||0.04)*100).toFixed(1),0.5,56,v=>api('cm_relief_style',{group:g,wave:v/100})))}
+      d.appendChild(row);bb.appendChild(d)});
+    const note=document.createElement('div');note.className='hint';note.textContent='After changing sizes or styles press Rebuild bones relief.';bb.appendChild(note)}
+}
+let cmPend={};function sendCm(o){Object.assign(cmPend,o);if(o.group){cmPend={group:o.group,mult:o.mult}}if(sendCm.t)return;sendCm.t=setTimeout(async()=>{sendCm.t=null;const q=cmPend;cmPend={};await api('cm_set',q)},60)}
+$('tgtSel').onchange=()=>api('set_target',{name:$('tgtSel').value}).then(()=>{lastVersion=-1;sliderSig='';gsSig='';cmSig='';poseSig=''});
+$('bStarter').onclick=()=>{const n=$('stSel').value;if(n)api('cm_starter',{name:n})};
+$('bTemplate').onclick=()=>api('cm_template');$('bCmBuild').onclick=()=>api('cm_build');
+$('bRelBuild').onclick=()=>api('cm_relief_build');$('bCmReset').onclick=()=>api('cm_reset');
+$('bRelEdit').onclick=()=>api('cm_relief_edit',{on:!$('bRelEdit').classList.contains('on')});
+$('bCmRemove').onclick=()=>{if(confirm('Remove the cm_ shape keys? Your fat_/muscle_/bone_ groups are kept.'))api('cm_remove')};
+function renderOvGroups(groups){const sig=groups.join(',');const el=$('ovBone');if(el.dataset.gsig===sig)return;el.dataset.gsig=sig;const cur=el.value;fillSelect(el,groups);if(groups.includes(cur))el.value=cur}
+async function poll(){
+  try{
+    const r=await fetch('/api/state?t='+TOKEN,{headers:H});const s=await r.json();
+    $('dot').className=s.status==='ok'?'ok':'';$('stat').textContent=s.status==='ok'?'Connected to Blender':s.status;
+    bones=s.bones;bbox=s.bbox;renderSliders(s.sliders,s.groups,s.pivots);renderTools(s.tools);if(s.extra&&s.extra.pose)renderPose(s.extra.pose,s.overlay_bone,s.overlay,s.extra.weights);renderOvGroups(s.groups);if(s.extra)renderComp(s.extra.comp,s.groups);
+    if(s.version!==lastVersion){const first=lastVersion<0;lastVersion=s.version;const mr=await fetch('/api/mesh?t='+TOKEN,{headers:H});setMesh(await mr.arrayBuffer());if(first)fit();draw()}
+  }catch(e){$('dot').className='';$('stat').textContent='Blender is not answering'}
+  setTimeout(poll,animFast?50:250)}
+poll();draw();
+</script></body></html>
