@@ -22,7 +22,7 @@ except ImportError:                                  # (Python older than 3.7)
     class ThreadingHTTPServer(ThreadingMixIn, HTTPServer):
         daemon_threads = True
 
-VERSION = "crayon_v3_2"
+VERSION = "crayon_v3_3"
 HOST = "127.0.0.1"
 PORT = 8765
 BODY_NAME = "Deosin_Body"
@@ -240,8 +240,10 @@ STARTER_HOOK = [lambda *a, **k: None]       # set by composition.py
 OVERLAY = {"mode": "none", "bone": ""}     # what the colour overlay shows: none | weights | stretch | problems
 HEAT_SUM_HOOK = [None]                      # set by weights.py: function(ob) -> checksum of the weights
 HEAT_BUILD_HOOK = [None]                    # set by weights.py: function(ob, rest, posed, tris) -> per-vertex 0..1 array
+EXTRA_OVERLAYS = {}                         # more overlay modes: name -> {"build": function(ob, rest, posed, tris) -> 0..1 array, "label": function() -> text}
 TICKERS = []                                # functions the pump calls every tick (animation playback)
 EXTRA_STATE = {}                            # name -> function() returning something JSON-able for the page
+EXTRA_GET = {}                              # path -> function(query dict) -> (bytes, content type); runs on the web server's thread, so it must not touch Blender's data
 
 
 # ------------------------------------------------------------------ user tools
@@ -461,6 +463,12 @@ class Link:
                     return self._send(200, link.state_json().encode("utf-8"))
                 if path == "/api/mesh":
                     return self._send(200, CACHE.mesh_bytes, "application/octet-stream")
+                if path in EXTRA_GET:
+                    try:
+                        body_, ctype = EXTRA_GET[path](parse_qs(urlparse(self.path).query))
+                    except Exception as ex:
+                        return self._send(400, json.dumps({"error": str(ex)}).encode("utf-8"))
+                    return self._send(200, body_, ctype)
                 self._send(404, b'{"error":"not found"}')
 
             def do_POST(self):
