@@ -63,6 +63,10 @@ op("preset_save", name="a"); op("preset_save", name="b"); op("preset_morph", a="
 op("wt_check"); op("wt_overlay", mode="stretch"); op("wt_normalize"); op("wt_limit", max=4); op("wt_fix_unweighted"); op("wt_smooth", iterations=2, strength=0.5)
 op("sym_axis", axis="x"); op("measure", live=False); op("view_snapshot")
 op("reload_tools")
+names = [x.get("id") for x in json.loads(http("GET", "/api/state")).get("tools", [])]
+print(("OK  " if "shape_reduce" in names else "ERR ") + "Shape Reduce card listed after reloading tools")
+if "shape_reduce" not in names:
+    fails.append(("shape_reduce card", names))
 link.pump()
 print("FAILS", len(fails))
 for f in fails: print(" ", f)
