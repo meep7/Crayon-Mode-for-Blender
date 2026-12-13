@@ -233,6 +233,8 @@ def op_bake(_p=None):
     for _k in ("link_gs_pivots", "cm_state"):
         if _k in ob:
             del ob[_k]
+    from . import texture                      # the textures are part of the mesh now: forget their layers
+    texture.forget(ob)
     me.vertices.foreach_set("co", mix.astype(np.float32).ravel())
     me.update()
     return "applied: the sliders are now part of the mesh (and removed). Use Create sliders again for new ones."

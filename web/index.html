@@ -116,6 +116,16 @@ table.meas td.d{color:#8d94a5;text-align:right;width:56px}
 <div class="btns"><button id="bSymLR">Copy left to right</button><button id="bSymRL">Copy right to left</button></div>
 <div class="hint" id="symStats"></div>
 </details>
+<h3>Surface textures</h3>
+<div class="hint">Scales, bumps and more on the faces you pick: select faces in Blender's Edit Mode, then press Add. Detail adds vertices only there; Scale is the size of one scale or bump.</div>
+<div class="row"><label style="flex:0 0 60px">Pattern</label><select id="txPat" style="flex:1"></select></div>
+<div class="hint" id="txDoc"></div>
+<div id="txNew"></div>
+<div class="btns"><button id="bTxAdd" class="primary">Add to selected faces</button></div>
+<div class="hint" id="txSel"></div>
+<div id="txList"></div>
+<div class="btns" id="txBakeRow" style="display:none"><button id="bTxBake">Bake textures into the mesh</button><label style="flex:1;align-self:center"><input type="checkbox" id="txForce"> rebuild even if the mesh changed</label></div>
+<div class="hint" id="txEdited"></div>
 <h3>Your tools</h3>
 <div class="btns"><button id="bReload">Reload tools</button></div>
 <div id="tools"></div>
@@ -364,7 +374,7 @@ function renderTools(list){
     });
     const rb=document.createElement('button');rb.className='primary';rb.textContent='Run';rb.onclick=run;d.appendChild(rb);box.appendChild(d)})}
 $('bCreate').onclick=()=>api('create_sliders');$('bReset').onclick=()=>api('reset');
-$('bBake').onclick=()=>{if(confirm('Apply the sliders to the mesh? The dz_ shape keys are removed afterwards.'))api('bake')};
+$('bBake').onclick=()=>{if(confirm('Apply the sliders (and any surface textures) to the mesh? Their shape keys are removed afterwards.'))api('bake')};
 $('bReload').onclick=()=>api('reload_tools');
 $('bGsAdd').onclick=()=>{const g=$('gsSel').value;if(g)api('gs_add',{groups:[g],pivot:$('gsPiv').value})};
 $('bGsAll').onclick=()=>api('gs_add',{groups:['*'],pivot:$('gsPiv').value});
@@ -511,12 +521,79 @@ function mirrorW(to){const g=$('symGroup').value;
   if(!confirm('Copy '+(g?'"'+g+'"':'all')+' weights onto the '+to+' side? Ctrl+Z in Blender undoes it.'))return;
   api('sym_mirror_weights',{to,group:g,tol:+$('symTol').value||0})}
 $('bSymLR').onclick=()=>mirrorW('right');$('bSymRL').onclick=()=>mirrorW('left');
+// ---------------- surface textures
+let txSig='',txPatSig='',txPats={},txState=null;
+const SC_MIN=0.0005,SC_MAX=0.5;   // scale slider: 0.5 mm to 50 cm, on a log scale
+const lg2v=x=>SC_MIN*Math.pow(SC_MAX/SC_MIN,x),v2lg=v=>Math.log(Math.max(SC_MIN,Math.min(SC_MAX,v))/SC_MIN)/Math.log(SC_MAX/SC_MIN);
+function mm(v){const a=Math.abs(v);return a<0.1?(v*1000).toFixed(a<0.01?2:1)+' mm':a<1?(v*100).toFixed(2)+' cm':v.toFixed(3)+' m'}
+function txRow(parent,label,min,max,step,val,show,onInput,onChange){
+  const r=document.createElement('div');r.className='row';r.innerHTML='<label></label><input type="range"><span class="val" style="flex:0 0 64px"></span>';
+  r.children[0].textContent=label;const inp=r.children[1],sp=r.children[2];inp.min=min;inp.max=max;inp.step=step;inp.value=val;sp.textContent=show(+val);
+  inp.oninput=()=>{sp.textContent=show(+inp.value);inp.dataset.busy=Date.now();if(onInput)onInput(+inp.value)};
+  inp.onchange=()=>{inp.dataset.busy=0;if(onChange)onChange(+inp.value)};
+  inp.sync=v=>{if(Date.now()-(+inp.dataset.busy||0)>800&&document.activeElement!==inp){inp.value=v;sp.textContent=show(+v)}};
+  parent.appendChild(r);return inp}
+function txSelect(parent,label,opts,val,onCh){const r=document.createElement('div');r.className='row';const l=document.createElement('label');l.textContent=label;const s=document.createElement('select');s.style.flex='1';
+  opts.forEach(o=>{const e=document.createElement('option');e.value=e.textContent=o;s.appendChild(e)});s.value=val;s.onchange=()=>onCh(s.value);r.appendChild(l);r.appendChild(s);parent.appendChild(r);return s}
+// the settings of one texture (a new one, or a layer): calls send(changes, heavy) with only what changed
+function txControls(box,v,pat,send){
+  const C={};const live=(o)=>send(o,false);
+  C.detail=txRow(box,'Detail (cuts per edge)',0,16,1,v.detail<0?0:v.detail,x=>x+'',null,x=>send({detail:x},true));
+  if(v.auto!==undefined){const r=document.createElement('div');r.className='row';r.innerHTML='<label></label><span style="flex:1"><input type="checkbox"> auto: about 10 edges across one scale</span>';
+    const cb=r.querySelector('input');cb.checked=v.auto;C.detail.disabled=v.auto;cb.onchange=()=>{C.detail.disabled=cb.checked;send({auto:cb.checked},true)};box.appendChild(r)}
+  C.scale=txRow(box,'Scale (size)',0,1,0.001,v2lg(v.scale),x=>mm(lg2v(x)),x=>{const sc=lg2v(x);live({scale:sc,height:C.hf*sc,falloff:C.ff*sc})});
+  C.hf=v.height/v.scale;C.ff=v.falloff/v.scale;
+  C.height=txRow(box,'Height (x scale)',-1,1,0.01,C.hf,x=>x.toFixed(2),x=>{C.hf=x;live({height:x*lg2v(+C.scale.value)})});
+  C.falloff=txRow(box,'Edge fade (x scale)',0,5,0.05,C.ff,x=>x.toFixed(2),x=>{C.ff=x;live({falloff:x*lg2v(+C.scale.value)})});
+  C.seed=txRow(box,'Seed',0,100,1,v.seed||0,x=>x+'',x=>live({seed:x}));
+  C.params={};(pat?pat.params:[]).forEach(q=>{const cur=(v.params||{})[q.name];const val=cur!==undefined&&cur!==null?cur:q.default;
+    if(q.options)C.params[q.name]=txSelect(box,q.label,q.options,val,x=>live({params:{[q.name]:x}}));
+    else{C.params[q.name]=txRow(box,q.label,q.min,q.max,q.step||0.01,val,x=>(+x).toFixed(2),x=>live({params:{[q.name]:x}}));if(q.doc)C.params[q.name].title=q.doc}});
+  return C}
+// the new-texture settings (kept on the page, sent with Add)
+let txNewV=null;
+function txNewBox(){const pid=$('txPat').value;const pat=txPats[pid];if(!pat)return;$('txDoc').textContent=pat.doc||'';
+  const ds=(txState&&txState.default_scale)||0.05;const old=txNewV;
+  txNewV={pattern:pid,auto:true,detail:3,scale:old?old.scale:ds,height:old?old.height:0.25*ds,falloff:old?old.falloff:ds,seed:old?old.seed:0,params:{}};
+  pat.params.forEach(q=>txNewV.params[q.name]=q.default);
+  const box=$('txNew');box.innerHTML='';txControls(box,txNewV,pat,(o)=>{for(const k in o){if(k==='params')Object.assign(txNewV.params,o.params);else txNewV[k]=o[k]}})}
+$('txPat').onchange=txNewBox;
+$('bTxAdd').onclick=()=>{if(!txNewV)return;const v=txNewV;api('tx_add',{pattern:v.pattern,detail:v.auto?'auto':v.detail,scale:v.scale,height:v.height,falloff:v.falloff,seed:v.seed,params:v.params})};
+$('bTxBake').onclick=()=>{if(confirm('Bake every surface texture into the mesh? The layers can\'t be adjusted afterwards. Ctrl+Z in Blender undoes it.'))api('tx_bake')};
+let txPend={},txBusy={};
+// one request per layer at a time: changes made while Blender works are merged and sent when it's done (big meshes take a while)
+function txSend(name,o,heavy){const q=txPend[name]=txPend[name]||{};for(const k in o){if(k==='params')q.params=Object.assign(q.params||{},o.params);else if(k!=='auto')q[k]=o[k]}
+  if(heavy)q.force=$('txForce').checked;clearTimeout(txSend['t'+name]);txSend['t'+name]=setTimeout(()=>txFlush(name),heavy?0:120)}
+async function txFlush(name){if(txBusy[name]||!txPend[name])return;const p=txPend[name];delete txPend[name];txBusy[name]=true;
+  try{await api('tx_set',Object.assign({name},p))}finally{txBusy[name]=false}if(txPend[name])txFlush(name)}
+function renderTexture(t){
+  if(!t)return;txState=t;
+  const psig=JSON.stringify(t.patterns||[]);if(psig!==txPatSig){txPatSig=psig;txPats={};(t.patterns||[]).forEach(p=>txPats[p.id]=p);const cur=$('txPat').value;fillSelect($('txPat'),(t.patterns||[]).map(p=>p.id));if(txPats[cur])$('txPat').value=cur;
+    [...$('txPat').options].forEach(o=>o.textContent=txPats[o.value].label);txNewBox()}
+  $('txSel').textContent=!t.target?'Pick a mesh first.':(t.mode==='EDIT'?t.selected+' faces selected in Edit Mode.':(t.selected>0?t.selected+' faces selected (from the last time in Edit Mode).':'No faces selected: select some in Edit Mode.'))+(t.verts?'  The mesh has '+t.verts+' vertices.':'');
+  const L=t.layers||[];$('txBakeRow').style.display=L.length?'flex':'none';$('txEdited').textContent=t.edited?t.edited+' A new detail would rebuild the mesh from before the first texture; tick the box to allow it.':'';
+  const sig=t.target+'|'+L.map(l=>l.name+':'+l.pattern+':'+l.detail).join(',');const box=$('txList');
+  if(sig!==txSig){txSig=sig;box.innerHTML='';
+    L.forEach(l=>{const d=document.createElement('div');d.className='tool';d.dataset.name=l.name;
+      const hd=document.createElement('div');hd.className='row';const b=document.createElement('b');b.style.flex='1';b.textContent=l.name+'  ('+(txPats[l.pattern]?txPats[l.pattern].label:l.pattern)+')';
+      const se=document.createElement('button');se.textContent='Select';se.title='Select these faces in the mesh (Tab into Edit Mode to see them)';se.onclick=()=>api('tx_select',{name:l.name});
+      const rm=document.createElement('button');rm.textContent='Remove';rm.onclick=()=>{if(confirm('Remove the texture "'+l.name+'"?'))api('tx_remove',{name:l.name,force:$('txForce').checked})};
+      hd.appendChild(b);hd.appendChild(se);hd.appendChild(rm);d.appendChild(hd);
+      const info=document.createElement('div');info.className='hint';info.textContent=l.faces+' original faces, '+(l.verts||0)+' vertices';d.appendChild(info);
+      if(l.strength!==null)d.strength=txRow(d,'Strength',-1,2,0.01,l.strength,x=>x.toFixed(2),x=>sendSlider('tx_'+l.name,x));
+      d.ctl=txControls(d,l,txPats[l.pattern],(o,heavy)=>txSend(l.name,o,heavy));box.appendChild(d)});
+    if(!L.length)box.innerHTML='<div class="hint">No textures on this mesh yet.</div>'}
+  else [...box.children].forEach((d,i)=>{const l=L[i];if(!l||!d.ctl)return;const C=d.ctl;
+    if(d.strength&&l.strength!==null)d.strength.sync(l.strength);C.scale.sync(v2lg(l.scale));
+    if(Date.now()-(+C.height.dataset.busy||0)>800&&Date.now()-(+C.scale.dataset.busy||0)>800){C.hf=l.height/l.scale;C.height.sync(C.hf)}
+    if(Date.now()-(+C.falloff.dataset.busy||0)>800&&Date.now()-(+C.scale.dataset.busy||0)>800){C.ff=l.falloff/l.scale;C.falloff.sync(C.ff)}
+    C.seed.sync(l.seed||0);for(const k in C.params){const v=(l.params||{})[k];if(v===undefined)continue;if(C.params[k].sync)C.params[k].sync(v);else if(document.activeElement!==C.params[k])C.params[k].value=v}})}
 function renderOvGroups(groups){const sig=groups.join(',');const el=$('ovBone');if(el.dataset.gsig===sig)return;el.dataset.gsig=sig;const cur=el.value;fillSelect(el,groups);if(groups.includes(cur))el.value=cur}
 async function poll(){
   try{
     const r=await fetch('/api/state?t='+TOKEN,{headers:H});const s=await r.json();
     $('dot').className=s.status==='ok'?'ok':'';$('stat').textContent=s.status==='ok'?'Connected to Blender':s.status;
-    bones=s.bones;bbox=s.bbox;renderSliders(s.sliders,s.groups,s.pivots);renderTools(s.tools);if(s.extra&&s.extra.pose)renderPose(s.extra.pose,s.overlay_bone,s.overlay,s.extra.weights);renderOvGroups(s.groups);if(s.extra){renderComp(s.extra.comp,s.groups);renderPresets(s.extra.presets);renderMeasure(s.extra.measure);renderPoselib(s.extra.poselib);renderSym(s.extra.symmetry,s.groups)}
+    bones=s.bones;bbox=s.bbox;renderSliders(s.sliders,s.groups,s.pivots);renderTools(s.tools);if(s.extra&&s.extra.pose)renderPose(s.extra.pose,s.overlay_bone,s.overlay,s.extra.weights);renderOvGroups(s.groups);if(s.extra){renderComp(s.extra.comp,s.groups);renderPresets(s.extra.presets);renderMeasure(s.extra.measure);renderPoselib(s.extra.poselib);renderSym(s.extra.symmetry,s.groups);renderTexture(s.extra.texture)}
     if(s.version!==lastVersion){const first=lastVersion<0;lastVersion=s.version;const mr=await fetch('/api/mesh?t='+TOKEN,{headers:H});setMesh(await mr.arrayBuffer());if(first)fit();draw()}
   }catch(e){$('dot').className='';$('stat').textContent='Blender is not answering'}
   setTimeout(poll,animFast?50:250)}

@@ -22,7 +22,7 @@ except ImportError:                                  # (Python older than 3.7)
     class ThreadingHTTPServer(ThreadingMixIn, HTTPServer):
         daemon_threads = True
 
-VERSION = "crayon_v3_3"
+VERSION = "crayon_v3_4"
 HOST = "127.0.0.1"
 PORT = 8765
 BODY_NAME = "Deosin_Body"
@@ -30,7 +30,8 @@ RIG_NAME = "Deosin_Rig"
 PREFIX = "dz_"                  # the body-part slider shape keys
 GS_PREFIX = "gs_"               # the group-scale shape keys (gs_<group>__<u|x|y|z>)
 CM_PREFIX = "cm_"               # body-composition shape keys (cm_<group>, cm_bones)
-OWN_PREFIXES = (PREFIX, GS_PREFIX, CM_PREFIX)
+TX_PREFIX = "tx_"               # surface-texture shape keys (tx_<layer>)
+OWN_PREFIXES = (PREFIX, GS_PREFIX, CM_PREFIX, TX_PREFIX)
 NS_KEY = "crayon_mode_instance"
 PKG_DIR = os.path.dirname(os.path.abspath(__file__))
 OPS = {}                        # command name -> function(msg) run on Blender's main thread
@@ -243,6 +244,8 @@ HEAT_BUILD_HOOK = [None]                    # set by weights.py: function(ob, re
 EXTRA_OVERLAYS = {}                         # more overlay modes: name -> {"build": function(ob, rest, posed, tris) -> 0..1 array, "label": function() -> text}
 TICKERS = []                                # functions the pump calls every tick (animation playback)
 EXTRA_STATE = {}                            # name -> function() returning something JSON-able for the page
+PATTERN_HOOK = [lambda *a, **k: None]       # set by texture.py: register_pattern for tool files
+TOOLS_RELOAD_HOOKS = []                     # functions called before the tool files are loaded again
 EXTRA_GET = {}                              # path -> function(query dict) -> (bytes, content type); runs on the web server's thread, so it must not touch Blender's data
 
 
@@ -263,6 +266,7 @@ class _LinkAPI:
     bpy = bpy
     np = np
     register_starter = staticmethod(lambda *a, **k: STARTER_HOOK[0](*a, **k))
+    register_pattern = staticmethod(lambda *a, **k: PATTERN_HOOK[0](*a, **k))
     ss = staticmethod(ss)
     gauss = staticmethod(gauss)
 
@@ -299,6 +303,8 @@ def tools_stamp():
 
 def load_user_tools():
     TOOLS.clear()
+    for f in TOOLS_RELOAD_HOOKS:
+        f()
     log = []
     env = {"link": _LinkAPI, "crayon": _LinkAPI, "bpy": bpy, "np": np}
     for p in _tool_files():
