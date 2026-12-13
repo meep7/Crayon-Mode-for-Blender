@@ -1,4 +1,4 @@
-CRAYON MODE (FOR BLENDER)  -  version 3.6.1
+CRAYON MODE (FOR BLENDER)  -  version 3.7
 A browser page that mirrors Blender live and lets you shape your model with sliders and your own tools. Blender 2.82 or newer.
 
 INSTALL (once)
@@ -51,6 +51,13 @@ BODY COMPOSITION (v3.2) - works on any model
 5. "Apply to mesh" bakes the result (only works if no other shape keys exist).
 Notes: tested in Blender 5.3 headless only, not in 2.82. Extreme settings can still fold a few
 triangles (arm/torso, mouth). Relief amplitudes are first guesses; edit them per group in the table.
+
+NEW IN 3.7: Load when you're ready
+ * Crayon Mode starts with no mesh. Select a mesh in Blender and press Load at the top of the page (the Deosin is used if no mesh is
+   selected); Unload lets it go. The yellow dot means "running, nothing loaded".
+ * Opening a .blend keeps the same page and address: only the mesh is let go. Press Load again; no second page opens.
+ * Big meshes no longer freeze Blender: Crayon reads the mesh only after Blender reports a change to it, its rig or its shape keys
+   (or after a command), not several times a second. A mesh over 300,000 vertices still takes a few seconds to load once.
 
 NEW IN 3.6: Fixes for the 16 known bugs
  * Other rigs: body sliders, the Deosin starter and the test poses now work on any humanoid rig. Bones are matched to body parts by

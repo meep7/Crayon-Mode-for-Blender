@@ -20,6 +20,7 @@ button.primary{background:#3b5bdb;border-color:#4c6ef5}
 .btns{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
 #dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:#e03131;margin-right:6px}
 #dot.ok{background:#37b24d}
+#dot.idle{background:#f2b632}
 #log{margin-top:10px;padding:8px;background:#1b1d22;border-radius:6px;min-height:34px;color:#adb5c7;white-space:pre-wrap}
 .hint{color:#8d94a5;font-size:12px;margin:4px 0}
 #bar{position:absolute;left:10px;top:10px;display:flex;gap:6px;flex-wrap:wrap}
@@ -48,7 +49,7 @@ table.meas td.d{color:#8d94a5;text-align:right;width:56px}
 <button id="bPic" title="Open this view as a picture (PNG) drawn by Blender, to save or share">Picture</button><button id="bSnap" title="Keep a copy of the body as it looks now, to compare against">Snapshot</button><button id="bCmp" title="Compare with the snapshot: ghost (orange wire over the body) or side by side">Compare: off</button></div>
 <div id="help" style="display:none"></div></div>
 <div id="side">
-<div><span id="dot"></span><span id="stat">connecting...</span></div>
+<div><span id="dot"></span><span id="stat">connecting...</span> <button id="loadBtn" title="Read the mesh selected in Blender (or the Deosin)" onclick="api('load',{})">Load</button> <button id="unloadBtn" onclick="api('unload',{})">Unload</button></div>
 <h3>Body shape</h3>
 <div class="hint">Sliders sit on top of your current mesh (shape keys named dz_*). 0 = your mesh as it is. They work on any humanoid rig whose bones Crayon Mode can match to body parts (Deosin, Mixamo, Rigify, Blender metarig, Unreal, Unity/VRM names); set any it misses under Rig bones.</div>
 <div class="btns"><button class="primary" id="bCreate">Create sliders from current mesh</button><button id="bReset">Reset</button><button id="bBake">Apply to mesh</button></div>
@@ -627,7 +628,7 @@ function renderRig(d){
 async function poll(){
   try{
     const r=await fetch('/api/state?t='+TOKEN,{headers:H});const s=await r.json();
-    $('dot').className=s.status==='ok'?'ok':'';$('stat').textContent=s.status==='ok'?'Connected to Blender':s.status;
+    $('dot').className=s.status==='ok'?'ok':(s.loaded===false?'idle':'');$('stat').textContent=s.status==='ok'?('Connected: '+(s.target||'')):s.status;
     bones=s.bones;bbox=s.bbox;renderSliders(s.sliders,s.groups,s.pivots);renderTools(s.tools);if(s.extra&&s.extra.pose)renderPose(s.extra.pose,s.overlay_bone,s.overlay,s.extra.weights);renderOvGroups(s.groups);if(s.extra){renderComp(s.extra.comp,s.groups);renderPresets(s.extra.presets);renderMeasure(s.extra.measure);renderPoselib(s.extra.poselib);renderSym(s.extra.symmetry,s.groups);renderTexture(s.extra.texture);renderRig(s.extra.rigmap)}
     if(s.version!==lastVersion){const first=lastVersion<0;lastVersion=s.version;const have=lastMesh&&lastMesh.topo!=null?'&topo='+lastMesh.topo:'';const mr=await fetch('/api/mesh?t='+TOKEN+have,{headers:H});setMesh(await mr.arrayBuffer(),mr.headers.get('X-Topo'),mr.headers.get('X-Same-Topo')==='1');if(first)fit();draw()}
   }catch(e){$('dot').className='';$('stat').textContent='Blender is not answering'}

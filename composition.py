@@ -541,8 +541,8 @@ def op_set_target(p):
     ob = bpy.data.objects.get(p.get("name"))
     if ob is None or ob.type != "MESH":
         raise RuntimeError("not a mesh object")
-    TARGET["name"] = ob.name
-    return "working on " + ob.name
+    from . import core
+    return core.load(ob.name)
 
 
 def extra():

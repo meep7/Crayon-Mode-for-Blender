@@ -1387,9 +1387,16 @@ def summary(ob):
 
 def refresh():
     import time
+    from . import core
     now = time.time()
     if now - CACHED["last"] < 0.4:
         return
+    if CACHED.get("events") == core.EVENTS["n"] and now - CACHED["last"] < 2.0:
+        return                      # nothing reported changed: reading a big mesh's selection every 0.4 s froze Blender
+    ob = body()
+    if CACHED.get("events") == core.EVENTS["n"] and ob is not None and len(ob.data.vertices) > 150000 and ob.mode != "EDIT":
+        return
+    CACHED["events"] = core.EVENTS["n"]
     CACHED["last"] = now
     try:
         CACHED["data"] = summary(body())

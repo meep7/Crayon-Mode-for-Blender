@@ -49,9 +49,14 @@ def gauss(x, w):
 
 
 TARGET = {"name": None}         # the mesh the page works on (set from the page; default Deosin_Body, else the active mesh)
+LOADED = {"on": False}          # no mesh is read until the page's Load button (a big mesh can't freeze Blender just by opening a file)
+EVENTS = {"n": 0}               # goes up when Blender reports a change to the loaded mesh, its rig or its shape keys (or a command ran)
+BIG = 300000                    # vertices: above this, Load warns that the mirror will be slow
 
 
 def body():
+    if not LOADED["on"]:
+        return None
     ob = bpy.data.objects.get(TARGET["name"]) if TARGET["name"] else None
     if ob is None or ob.type != "MESH":
         ob = bpy.data.objects.get(BODY_NAME)
@@ -134,15 +139,66 @@ def weights_version(ob):
 
 
 def on_depsgraph(scene, depsgraph=None):
-    """Blender tags the mesh data when you paint weights or edit the mesh; posing only tags the object"""
+    """Blender tags the mesh data when you paint weights or edit the mesh; posing only tags the object.
+    Only changes to the loaded mesh, its rig, its shape keys or their data count (and none while Crayon itself is reading the mesh)."""
+    if not LOADED["on"] or CACHE.busy:
+        return
+    ob = body()
+    if ob is None:
+        return
+    r = rig()
+    names = {ob.name, ob.data.name}
+    if ob.data.shape_keys is not None:
+        names.add(ob.data.shape_keys.name)
+    if r is not None:
+        names.update((r.name, r.data.name))
     try:
         dg = depsgraph or bpy.context.evaluated_depsgraph_get()
         for u in dg.updates:
-            if isinstance(u.id, bpy.types.Mesh):
-                _WT["dirty"] = True
-                return
+            if getattr(u.id, "name", None) in names or getattr(getattr(u.id, "original", None), "name", None) in names:
+                EVENTS["n"] += 1
+                if isinstance(u.id, bpy.types.Mesh):
+                    _WT["dirty"] = True
     except Exception:
+        EVENTS["n"] += 1
         _WT["dirty"] = True
+
+
+def load(name=None):
+    """start working on a mesh: the one named, else Deosin_Body, else the active mesh"""
+    ob = bpy.data.objects.get(name) if name else None
+    if ob is None and not name:
+        ob = bpy.data.objects.get(BODY_NAME)
+        act = bpy.context.view_layer.objects.active
+        if act is not None and act.type == "MESH":
+            ob = act                                    # the mesh you selected wins over the Deosin
+    if ob is None or ob.type != "MESH":
+        raise RuntimeError("select a mesh object in Blender, then press Load")
+    TARGET["name"] = ob.name
+    LOADED["on"] = True
+    CACHE.forget()
+    _WT["dirty"] = True
+    n = len(ob.data.vertices)
+    msg = "loaded %s (%s vertices)" % (ob.name, format(n, ","))
+    if n > BIG:
+        msg += ". It is big: the mirror will be slow, and Shape Reduce on the whole mesh takes a while"
+    return msg
+
+
+def unload():
+    LOADED["on"] = False
+    TARGET["name"] = None
+    CACHE.forget()
+    CACHE.status = "no mesh loaded"
+    return "unloaded: no mesh is read until you press Load"
+
+
+def op_load(p):
+    return load(p.get("name"))
+
+
+def op_unload(_p=None):
+    return unload()
 
 
 # ------------------------------------------------------------------ mesh data (read on Blender's main thread only)
@@ -155,14 +211,18 @@ class MeshCache:
         self.edges = None
         self.sig = None
         self.version = 0
-        self.mesh_bytes = b""
-        self.light_bytes = b""
+        self.mesh_bytes = np.array([0, 0], dtype=np.uint32).tobytes()     # an empty mesh (0 points, 0 triangles) until Load
+        self.light_bytes = self.mesh_bytes
+        self.payload = (0, self.mesh_bytes, self.light_bytes)
         self.bones = []
         self.bbox = [0, 0, 0, 1, 1, 1]
         self.sliders = []
         self.groups = []
         self.pivots = {}
-        self.status = "starting"
+        self.status = "no mesh loaded"
+        self.busy = False           # True while update() reads the mesh (its own depsgraph updates are not changes)
+        self.seen = -1              # EVENTS["n"] at the last full read
+        self.read_time = 0.0
 
     def basis_arrays(self, ob):
         me = ob.data
@@ -195,13 +255,42 @@ class MeshCache:
             mix += kb.value * (a.reshape(n, 3) - r)
         return base, mix, info
 
+    def forget(self):
+        """drop what was read (another mesh, or none): the page clears its mirror"""
+        self.sig = None
+        self.topo_key = None
+        self.seen = -1
+        self.version += 1
+        self.topo_version = getattr(self, "topo_version", 0) + 1
+        empty = np.array([0, 0], dtype=np.uint32).tobytes()
+        self.mesh_bytes = self.light_bytes = empty
+        self.payload = (self.topo_version, empty, empty)
+        self.bones, self.sliders, self.groups, self.pivots = [], [], [], {}
+        self.bbox = [-1, -1, -1, 1, 1, 1]
+
     def update(self):
+        if not LOADED["on"]:
+            self.status = "no mesh loaded: select a mesh in Blender and press Load"
+            return False
         ob = body()
         if ob is None:
-            self.status = "no mesh object (make Deosin_Body or select a mesh)"
+            self.status = "the loaded mesh is gone: select a mesh and press Load"
             return False
         me = ob.data
         n = len(me.vertices)
+        # reading a big mesh just to see whether it changed froze Blender: read only after Blender reported a change
+        # (or a command ran); small meshes also get a 2 s safety net for edits Blender does not report
+        if EVENTS["n"] == self.seen and not (n < 150000 and time.time() - self.read_time > 2.0):
+            return False
+        self.seen = EVENTS["n"]
+        self.read_time = time.time()
+        self.busy = True
+        try:
+            return self._update(ob, me, n)
+        finally:
+            self.busy = False
+
+    def _update(self, ob, me, n):
         base, mix, kbs = self.basis_arrays(ob)
         r = rig()
         pbs = list(r.pose.bones) if r is not None else []
@@ -486,11 +575,11 @@ class Job:
 
 
 # undo steps: one after each change from the page (Blender's Ctrl+Z then undoes exactly that change)
-NO_UNDO = {"reload_tools", "set_target", "wt_overlay", "wt_check", "pose_play", "pose_speed", "measure", "sym_axis", "view_snapshot",
+NO_UNDO = {"load", "unload", "reload_tools", "set_target", "wt_overlay", "wt_check", "pose_play", "pose_speed", "measure", "sym_axis", "view_snapshot",
            "tx_pick_start", "tx_select", "cm_relief_edit", "mypose_save", "mypose_delete", "preset_save", "preset_delete", "rig_map"}
 DRAG_OPS = {"set", "pose_bone", "cm_set", "preset_morph", "tx_set"}     # slider drags: one undo step once the slider rests
 UNDO_LABEL = {}                                  # op name -> label for its undo step (an op may set its own)
-NEEDS_NO_MESH = {"reload_tools", "run_tool", "set_target", "wt_overlay", "pose_play", "pose_speed", "view_snapshot", "rig_map"}
+NEEDS_NO_MESH = {"load", "unload", "reload_tools", "run_tool", "set_target", "wt_overlay", "pose_play", "pose_speed", "view_snapshot", "rig_map"}
 UNDO_PUSHES = []                                 # (time, label) of the steps pushed, for the tests
 
 
@@ -545,6 +634,7 @@ class Link:
             job.done.set()
         if ran:
             CACHE.sig = None
+            EVENTS["n"] += 1
         if self.drag_undo is not None and time.time() - self.drag_undo[1] > 0.5:
             push_undo(self.drag_undo[0])
             self.drag_undo = None
@@ -603,7 +693,7 @@ class Link:
                 sl.append(d)
             self.state_body = json.dumps({"version": CACHE.version, "topo": getattr(CACHE, "topo_version", 0), "status": CACHE.status,
                                           "bones": CACHE.bones, "bbox": CACHE.bbox, "sliders": sl, "groups": CACHE.groups, "pivots": CACHE.pivots,
-                                          "tools": tools, "link": VERSION, "overlay": OVERLAY["mode"], "overlay_bone": OVERLAY["bone"], "extra": extra})
+                                          "tools": tools, "link": VERSION, "loaded": LOADED["on"], "target": TARGET["name"] if LOADED["on"] else "", "overlay": OVERLAY["mode"], "overlay_bone": OVERLAY["bone"], "extra": extra})
         except Exception as ex:
             traceback.print_exc()
             self.state_body = json.dumps({"version": CACHE.version, "status": "error: %s" % ex, "extra": {}})
@@ -773,4 +863,4 @@ def start(open_browser=True):
     return lk, url
 
 
-OPS.update({"reload_tools": op_reload_tools, "run_tool": op_run_tool})
+OPS.update({"reload_tools": op_reload_tools, "run_tool": op_run_tool, "load": op_load, "unload": op_unload})

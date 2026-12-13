@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Crayon Mode (For Blender)",
     "author": "Dom + Claude",
-    "version": (3, 6, 1),
+    "version": (3, 7, 0),
     "blender": (2, 80, 0),
     "location": "3D Viewport > Sidebar (N) > Crayon",
     "description": "Browser page that mirrors Blender and runs your own tools (body sliders for the Deosin)",
@@ -155,9 +155,8 @@ def _autostart():
 
 @persistent
 def _on_load_pre(_dummy):
-    # Blender empties driver_namespace when a file loads, so stop the old server first (it would keep its port forever)
-    core.TARGET["name"] = None
-    core.stop()
+    # Opening a file keeps the server and its page (same address, same tab): only the mesh is let go. Press Load again in the page.
+    core.unload()
 
 
 @persistent

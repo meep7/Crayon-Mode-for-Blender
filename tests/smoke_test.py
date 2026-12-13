@@ -49,6 +49,12 @@ def op(_n, **kw):
         if not ok: fails.append((name, r.get("message")))
     except Exception as ex:
         print("EXC", name, ex); fails.append((name, str(ex)))
+st0 = json.loads(http("GET", "/api/state"))
+print(("OK  " if st0.get("loaded") is False and len(http("GET", "/api/mesh")) == 8 else "ERR ") + "starts with no mesh loaded")
+if st0.get("loaded") is not False:
+    fails.append(("starts unloaded", st0.get("status")))
+op("load")
+link.pump()
 print("state bytes", len(http("GET", "/api/state")), "mesh bytes", len(http("GET", "/api/mesh")))
 st = json.loads(http("GET", "/api/state"))
 groups = [g for g in (st.get("groups") or []) if isinstance(g, str)][:2] or ["spine"]
@@ -70,5 +76,16 @@ if "shape_reduce" not in names:
 link.pump()
 print("FAILS", len(fails))
 for f in fails: print(" ", f)
+# opening a file keeps the same server and page address, and lets go of the mesh
+tok, port = link.token, link.port
+bpy.ops.wm.read_homefile(use_empty=True)
+for _ in range(5):
+    link.pump()
+lk = core.current()
+same = lk is link and lk.token == tok and lk.port == port and lk.running
+print(("OK  " if same else "ERR ") + "after opening a file the same server and page address are kept")
+print(("OK  " if not core.LOADED["on"] else "ERR ") + "after opening a file no mesh is loaded")
+if not same or core.LOADED["on"]:
+    fails.append(("file load keeps the link", same, core.LOADED["on"]))
 core.stop(); crayon_mode.unregister(); print("UNREGISTER ok")
 sys.exit(1 if fails else 0)
