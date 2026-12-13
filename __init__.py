@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Crayon Mode (For Blender)",
     "author": "Dom + Claude",
-    "version": (3, 3, 0),
+    "version": (3, 4, 0),
     "blender": (2, 80, 0),
     "location": "3D Viewport > Sidebar (N) > Crayon",
     "description": "Browser page that mirrors Blender and runs your own tools (body sliders for the Deosin)",
@@ -26,6 +26,8 @@ from . import measure  # noqa: F401  (tape measure)
 from . import symmetry  # noqa: F401  (symmetry overlay and mirror weights)
 from . import poselib  # noqa: F401  (my poses and baking to actions)
 from . import preview  # noqa: F401  (picture view: the mirror drawn as a PNG)
+from . import texture  # noqa: F401  (surface textures: scales, bumps and your own patterns on selected faces)
+from . import texture_ui  # (the same textures from Blender's sidebar and Edit Mode's Face menu)
 
 
 def default_tools_dir():
@@ -163,6 +165,7 @@ def _on_load(_dummy):
 def register():
     for c in CLASSES:
         bpy.utils.register_class(c)
+    texture_ui.register()
     if _on_load not in bpy.app.handlers.load_post:
         bpy.app.handlers.load_post.append(_on_load)
     bpy.app.timers.register(_autostart, first_interval=1.0)
@@ -174,6 +177,7 @@ def unregister():
         lk.stop()
     if _on_load in bpy.app.handlers.load_post:
         bpy.app.handlers.load_post.remove(_on_load)
+    texture_ui.unregister()
     for c in reversed(CLASSES):
         try:
             bpy.utils.unregister_class(c)

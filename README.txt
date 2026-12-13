@@ -1,4 +1,4 @@
-CRAYON MODE (FOR BLENDER)  -  version 3.3
+CRAYON MODE (FOR BLENDER)  -  version 3.4
 A browser page that mirrors Blender live and lets you shape your model with sliders and your own tools. Blender 2.82 or newer.
 
 INSTALL (once)
@@ -47,6 +47,26 @@ BODY COMPOSITION (v3.2) - works on any model
 5. "Apply to mesh" bakes the result (only works if no other shape keys exist).
 Notes: tested in Blender 5.3 headless only, not in 2.82. Extreme settings can still fold a few
 triangles (arm/torso, mouth). Relief amplitudes are first guesses; edit them per group in the table.
+
+NEW IN 3.4: Surface textures (first version)
+ * Scales and bumps on any part of a mesh: select faces in Edit Mode, then pick a texture in the Crayon sidebar tab
+   ("Surface textures"), in the Edit Mode Face menu or in the page's "Surface textures" section. Blender goes back to Object Mode
+   so you see the result.
+ * Detail is how many extra vertices the selected faces get (0 to 16 cuts per edge). "Auto" picks about 10 edges per scale or bump.
+   Scale is the size of each scale or bump, height how far they stand out, and edge fade how softly they blend into the faces
+   around the selection. Each texture has its own settings (scales: direction, length, width, lift, edge; bumps: size, shape),
+   plus vary, randomness and a seed for a different layout.
+ * Each texture is a layer kept on its own "tx_" shape key, so its strength slider (below 0 or above 1 works too) changes it
+   without rebuilding. Changing scale, height or pattern settings rewrites the key; changing detail rebuilds the mesh from a
+   saved copy (kept as "<mesh>.crayon_base"), keeping your other shape keys, vertex groups and the other texture layers.
+ * If you edited the mesh by hand after adding a texture, a change of detail is refused so your edits are not lost. Tick "rebuild
+   anyway" (page) or "Force" (Adjust popup) to rebuild from the saved copy. Removing a layer then keeps its vertices.
+ * Bake applies the textures to the mesh and removes their keys and the saved copy. "Apply to mesh" in the sliders bakes them too.
+ * Mesh size is capped: a texture that would add more than 1.5 million vertices is refused before anything changes.
+ * For tool makers: link.register_pattern(id, label, fn, params) in your tools file adds your own pattern (see texture.py,
+   pattern_bumps). It is cleared and added again when you reload your tools.
+Notes: tested in Blender 5.3 and 4.2 headless and on the page in a test browser, not in the real Blender window yet.
+Scales are placed at random, so some overlap untidily; regular rows are a next step.
 
 NEW IN 3.3
  * Presets and variants: save the whole look (body sliders, group scales, body composition) under a name, kept on the mesh in the .blend.
