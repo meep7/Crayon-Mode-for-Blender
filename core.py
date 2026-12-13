@@ -22,7 +22,7 @@ except ImportError:                                  # (Python older than 3.7)
     class ThreadingHTTPServer(ThreadingMixIn, HTTPServer):
         daemon_threads = True
 
-VERSION = "crayon_v3_5"
+VERSION = "crayon_v3_6"
 HOST = "127.0.0.1"
 PORT = 8765
 BODY_NAME = "Deosin_Body"
@@ -70,26 +70,79 @@ def rig():
             if m.type == "ARMATURE" and m.object is not None:
                 r = m.object
                 break
+    if r is None and ob is not None and ob.name == BODY_NAME:          # the Deosin builder's rig, only for the Deosin itself
+        d = bpy.data.objects.get(RIG_NAME)
+        r = d if (d is not None and d.type == "ARMATURE") else None
+    return r
+
+
+def need_body():
+    """the mesh the page works on, or a plain error when there is none"""
+    ob = body()
+    if ob is None:
+        raise RuntimeError("Pick a mesh first: select a mesh object in Blender, or choose one under Target mesh")
+    return ob
+
+
+def need_rig():
+    r = rig()
     if r is None:
-        r = bpy.data.objects.get(RIG_NAME)
-    if r is None and ob is not None and ob.parent is not None and ob.parent.type == "ARMATURE":
-        r = ob.parent
+        raise RuntimeError("%s has no armature: parent it to a rig or give it an Armature modifier" % need_body().name)
     return r
 
 
 def group(name):
     """vertex-group weights of the body as a numpy array (zeros when the group does not exist)"""
-    ob = body()
-    n = len(ob.data.vertices)
+    ob = need_body()
     g = ob.vertex_groups.get(name)
-    w = np.zeros(n)
     if g is None:
-        return w
-    for v in ob.data.vertices:
-        for ge in v.groups:
-            if ge.group == g.index:
-                w[v.index] = ge.weight
-    return w
+        return np.zeros(len(ob.data.vertices))
+    W = weight_table(ob)
+    return W[:, g.index].copy()
+
+
+_WT = {"key": None, "W": None, "dirty": True, "ver": 0}
+
+
+def weights_changed(_ob=None):
+    """call after changing vertex weights from Python; Blender's own edits are seen by the depsgraph handler"""
+    _WT["dirty"] = True
+
+
+def weight_table(ob):
+    """(vertices x vertex groups) array of all weights, read once and kept until the weights change"""
+    me = ob.data
+    key = (ob.name, me.name, len(me.vertices), len(ob.vertex_groups), tuple(g.name for g in ob.vertex_groups))
+    stale = time.time() - _WT.get("t", 0.0) > 2.0 and not getattr(CACHE, "fast", False)    # safety net for edits Blender does not report
+    if _WT["dirty"] or stale or _WT["key"] != key or _WT["W"] is None:
+        n = len(me.vertices)
+        W = np.zeros((n, max(len(ob.vertex_groups), 1)))
+        for v in me.vertices:
+            for ge in v.groups:
+                W[v.index, ge.group] = ge.weight
+        old = _WT["W"]
+        if old is None or old.shape != W.shape or not np.array_equal(old, W):
+            _WT["ver"] += 1
+        _WT.update(key=key, W=W, dirty=False, t=time.time())
+    return _WT["W"]
+
+
+def weights_version(ob):
+    """a number that changes when any weight of the mesh changes (reads the weights again only after a change)"""
+    weight_table(ob)
+    return _WT["ver"]
+
+
+def on_depsgraph(scene, depsgraph=None):
+    """Blender tags the mesh data when you paint weights or edit the mesh; posing only tags the object"""
+    try:
+        dg = depsgraph or bpy.context.evaluated_depsgraph_get()
+        for u in dg.updates:
+            if isinstance(u.id, bpy.types.Mesh):
+                _WT["dirty"] = True
+                return
+    except Exception:
+        _WT["dirty"] = True
 
 
 # ------------------------------------------------------------------ mesh data (read on Blender's main thread only)
@@ -103,6 +156,7 @@ class MeshCache:
         self.sig = None
         self.version = 0
         self.mesh_bytes = b""
+        self.light_bytes = b""
         self.bones = []
         self.bbox = [0, 0, 0, 1, 1, 1]
         self.sliders = []
@@ -167,12 +221,14 @@ class MeshCache:
         pivots = ob.get("link_gs_pivots") or "{}"
         ov = (OVERLAY["mode"], OVERLAY["bone"])
         heat_sum = HEAT_SUM_HOOK[0](ob) if (ov[0] != "none" and HEAT_SUM_HOOK[0] is not None) else 0.0   # checksum of weights, so edits show up
+        topo = topology_sig(me)
+        mods = modifier_sig(ob)
         sig = (gnames, pivots, ob.name, n, round(float(base.sum()), 4), round(float(np.abs(base).sum()), 3), tuple(sliders), round(bones_sig, 4),
-               round(pose_sig, 5), ov, round(heat_sum, 4), tuple(round(x, 5) for x in ob.matrix_world.to_translation()))
+               round(pose_sig, 5), ov, round(heat_sum, 4), tuple(round(v, 6) for row in ob.matrix_world for v in row), topo, mods)
         if sig == self.sig:
             return False
         self.sig = sig
-        topo_key = (ob.name, n, len(me.polygons))
+        topo_key = (ob.name, n, len(me.polygons), topo)
         if topo_key != self.topo_key:
             me.calc_loop_triangles()
             t = np.empty(len(me.loop_triangles) * 3, dtype=np.int32)
@@ -182,18 +238,12 @@ class MeshCache:
             self.topo_version = getattr(self, "topo_version", 0) + 1
         M = np.array([list(row) for row in ob.matrix_world], dtype=np.float64)
         local = mix
+        note = ""
         if posed:                                         # let Blender skin it, so the mirror shows exactly what Blender shows
             try:
-                dg = bpy.context.evaluated_depsgraph_get()
-                ev = ob.evaluated_get(dg)
-                em = ev.to_mesh()
-                if len(em.vertices) == n:
-                    co = np.empty(n * 3, dtype=np.float32)
-                    em.vertices.foreach_get("co", co)
-                    local = co.reshape(n, 3).astype(np.float64)
-                ev.to_mesh_clear()
+                local, note = posed_positions(ob, n, mix)
             except Exception as ex:
-                self.status = "pose preview failed: %s" % ex
+                note = "pose preview failed: %s" % ex
         P = local @ M[:3, :3].T + M[:3, 3]
         self.rest_local = mix
         self.posed_local = local
@@ -215,8 +265,10 @@ class MeshCache:
             heat = np.zeros(n)
         self.bbox = [float(v) for v in list(P.min(axis=0)) + list(P.max(axis=0))]
         head = np.array([n, len(tri)], dtype=np.uint32).tobytes()
-        self.mesh_bytes = (head + P.astype(np.float32).tobytes() + N.astype(np.float32).tobytes() + tri.astype(np.uint32).tobytes()
-                           + np.asarray(heat, dtype=np.float32).tobytes())
+        pb, nb, hb = P.astype(np.float32).tobytes(), N.astype(np.float32).tobytes(), np.asarray(heat, dtype=np.float32).tobytes()
+        self.mesh_bytes = head + pb + nb + tri.astype(np.uint32).tobytes() + hb
+        self.light_bytes = np.array([n, 0], dtype=np.uint32).tobytes() + pb + nb + hb
+        self.payload = (self.topo_version, self.mesh_bytes, self.light_bytes)   # one assignment, so the server thread never mixes two updates
         self.bones = []
         if r is not None:
             MR = np.array([list(row) for row in r.matrix_world], dtype=np.float64)
@@ -233,8 +285,65 @@ class MeshCache:
         for kb in kbs:
             self.sliders.append({"name": kb.name, "value": float(kb.value), "min": float(kb.slider_min), "max": float(kb.slider_max)})
         self.version += 1
-        self.status = "ok"
+        self.status = note or "ok"
         return True
+
+
+def topology_sig(me):
+    """changes when faces are rebuilt, even if the vertex and face counts stay the same"""
+    nl = len(me.loops)
+    if nl == 0:
+        return (0, 0)
+    a = np.empty(nl, dtype=np.int32)
+    me.loops.foreach_get("vertex_index", a)
+    w = (np.arange(nl, dtype=np.int64) % 1009) + 1
+    return (nl, int((a.astype(np.int64) * w).sum() % 2147483647))
+
+
+def modifier_sig(ob):
+    return tuple((m.name, m.type, bool(m.show_viewport)) for m in ob.modifiers)
+
+
+def posed_positions(ob, n, rest):
+    """the skinned vertex positions Blender shows, with a note when they cannot be had.
+    Modifiers after the Armature modifier that add or remove vertices (Subdivision, Mirror...) are switched off just for this
+    reading, so the mirror still shows the pose; a modifier before it that changes the vertex count makes the pose unshowable."""
+    stack = list(ob.modifiers)
+    ai = next((i for i, m in enumerate(stack) if m.type == "ARMATURE" and m.show_viewport), None)
+    if ai is None:
+        return rest, "pose preview off: %s has no Armature modifier switched on, so the rest pose is shown" % ob.name
+    off = [m for m in stack[ai + 1:] if m.show_viewport]
+    dg = bpy.context.evaluated_depsgraph_get()
+
+    def read():
+        ev = ob.evaluated_get(dg)
+        em = ev.to_mesh()
+        try:
+            if len(em.vertices) != n:
+                return None
+            co = np.empty(n * 3, dtype=np.float32)
+            em.vertices.foreach_get("co", co)
+            return co.reshape(n, 3).astype(np.float64)
+        finally:
+            ev.to_mesh_clear()
+
+    got = read()
+    if got is not None:
+        return got, ""
+    if not off:
+        return rest, "pose preview off: a modifier before the Armature modifier changes the vertex count, so the rest pose is shown"
+    try:
+        for m in off:
+            m.show_viewport = False
+        dg.update()
+        got = read()
+    finally:
+        for m in off:
+            m.show_viewport = True
+        dg.update()
+    if got is None:
+        return rest, "pose preview off: a modifier before the Armature modifier changes the vertex count, so the rest pose is shown"
+    return got, ""
 
 
 STARTER_HOOK = [lambda *a, **k: None]       # set by composition.py
@@ -245,6 +354,7 @@ EXTRA_OVERLAYS = {}                         # more overlay modes: name -> {"buil
 TICKERS = []                                # functions the pump calls every tick (animation playback)
 EXTRA_STATE = {}                            # name -> function() returning something JSON-able for the page
 PATTERN_HOOK = [lambda *a, **k: None]       # set by texture.py: register_pattern for tool files
+WRITE_GROUP_HOOK = [lambda *a, **k: None]   # set by composition.py: write_group(ob, name, weights) for starters in tool files
 TOOLS_RELOAD_HOOKS = []                     # functions called before the tool files are loaded again
 EXTRA_GET = {}                              # path -> function(query dict) -> (bytes, content type); runs on the web server's thread, so it must not touch Blender's data
 
@@ -267,6 +377,8 @@ class _LinkAPI:
     np = np
     register_starter = staticmethod(lambda *a, **k: STARTER_HOOK[0](*a, **k))
     register_pattern = staticmethod(lambda *a, **k: PATTERN_HOOK[0](*a, **k))
+    write_group = staticmethod(lambda *a, **k: WRITE_GROUP_HOOK[0](*a, **k))
+    need_body = staticmethod(lambda: need_body())
     ss = staticmethod(ss)
     gauss = staticmethod(gauss)
 
@@ -316,9 +428,11 @@ def load_user_tools():
         except Exception as ex:
             log.append("%s FAILED: %s" % (os.path.basename(p), ex))
             traceback.print_exc()
-    for t in bpy.data.texts:
-        if not t.name.startswith("tool_"):
-            continue
+    texts = [t for t in bpy.data.texts if t.name.startswith("tool_")]
+    if texts and not autorun_allowed():
+        log.append("%d tool_ text block(s) in this .blend skipped: Auto Run Python Scripts is off (Preferences > Save & Load)" % len(texts))
+        texts = []
+    for t in texts:
         try:
             exec(compile(t.as_string(), t.name, "exec"), dict(env, __name__=t.name))
             log.append(t.name + " (text block) ok")
@@ -327,6 +441,16 @@ def load_user_tools():
             traceback.print_exc()
     state["tools_stamp"] = tools_stamp()
     return "tools: " + ("; ".join(log) if log else "none found (put .py files in a tools folder)")
+
+
+def autorun_allowed():
+    """the same rule Blender uses for scripts inside a .blend: Auto Run Python Scripts on, and not blocked for this file"""
+    try:
+        if bpy.app.autoexec_fail:
+            return False
+        return bool(bpy.context.preferences.filepaths.use_scripts_auto_execute)
+    except Exception:
+        return False
 
 
 def op_reload_tools(_p=None):
@@ -341,11 +465,8 @@ def op_run_tool(p):
     for prm in tool["params"]:
         v = p.get("values", {}).get(prm["name"], prm.get("default"))
         vals[prm["name"]] = v
-    try:
-        bpy.ops.ed.undo_push(message="Crayon: " + tool["label"])
-    except Exception:
-        pass
     out = tool["run"](vals)
+    UNDO_LABEL["run_tool"] = tool["label"]
     return str(out) if out is not None else "done"
 
 
@@ -355,11 +476,31 @@ CACHE = MeshCache()
 
 
 class Job:
-    def __init__(self, fn, arg):
-        self.fn, self.arg = fn, arg
+    def __init__(self, fn, arg, name=""):
+        self.fn, self.arg, self.name = fn, arg, name
         self.done = threading.Event()
         self.result = None
         self.error = None
+        self.state = "queued"                   # queued -> running -> done, or queued -> cancelled (timed out before it ran)
+        self.lock = threading.Lock()
+
+
+# undo steps: one after each change from the page (Blender's Ctrl+Z then undoes exactly that change)
+NO_UNDO = {"reload_tools", "set_target", "wt_overlay", "wt_check", "pose_play", "pose_speed", "measure", "sym_axis", "view_snapshot",
+           "tx_pick_start", "tx_select", "cm_relief_edit", "mypose_save", "mypose_delete", "preset_save", "preset_delete", "rig_map"}
+DRAG_OPS = {"set", "pose_bone", "cm_set", "preset_morph", "tx_set"}     # slider drags: one undo step once the slider rests
+UNDO_LABEL = {}                                  # op name -> label for its undo step (an op may set its own)
+NEEDS_NO_MESH = {"reload_tools", "run_tool", "set_target", "wt_overlay", "pose_play", "pose_speed", "view_snapshot", "rig_map"}
+UNDO_PUSHES = []                                 # (time, label) of the steps pushed, for the tests
+
+
+def push_undo(label):
+    UNDO_PUSHES.append((time.time(), label))
+    del UNDO_PUSHES[:-50]
+    try:
+        bpy.ops.ed.undo_push(message="Crayon: " + label)
+    except Exception:
+        pass
 
 
 class Link:
@@ -372,19 +513,41 @@ class Link:
         self.last_log = ""
         self.last_check = 0.0
         self.last_tools = 0.0
+        self.state_body = "{}"                  # the page state as JSON, made on Blender's main thread (bpy is not thread-safe)
+        self.state_time = 0.0
+        self.drag_undo = None                   # (label, time of the last drag command) while a slider is moving
 
     # --- main thread
     def pump(self):
         """called by Blender's timer (and by the tests): run queued commands, refresh the cache"""
         t0 = time.time()
+        ran = False
         while not self.jobs.empty() and time.time() - t0 < 0.05:
             job = self.jobs.get()
+            with job.lock:
+                if job.state == "cancelled":            # the page already gave up on it: don't change the model behind its back
+                    continue
+                job.state = "running"
+            ran = True
             try:
+                if job.name == "run_tool":
+                    UNDO_LABEL.pop("run_tool", None)
+                if job.name not in NEEDS_NO_MESH and body() is None:
+                    need_body()
+                if job.name not in DRAG_OPS and job.name not in NO_UNDO:
+                    weights_changed()                   # a command always works from the weights as they are now (a script may have set them)
                 job.result = job.fn(job.arg)
+                self.after_change(job.name)
             except Exception as ex:
                 job.error = str(ex)
                 traceback.print_exc()
+            job.state = "done"
             job.done.set()
+        if ran:
+            CACHE.sig = None
+        if self.drag_undo is not None and time.time() - self.drag_undo[1] > 0.5:
+            push_undo(self.drag_undo[0])
+            self.drag_undo = None
         for tk in list(TICKERS):
             try:
                 tk()
@@ -398,34 +561,74 @@ class Link:
                     self.last_log = load_user_tools()
             except Exception as ex:
                 self.last_log = "tool reload error: %s" % ex
-        if time.time() - self.last_check > (0.0 if getattr(CACHE, "fast", False) else 0.15):
+        if ran or time.time() - self.last_check > (0.0 if getattr(CACHE, "fast", False) else 0.15):
             self.last_check = time.time()
             try:
                 CACHE.update()
             except Exception as ex:
                 CACHE.status = "error: %s" % ex
+        if ran or time.time() - self.state_time > 0.2:
+            self.build_state()
         return 0.05 if self.running else None
 
+    def after_change(self, name):
+        if name in NO_UNDO:
+            return
+        label = UNDO_LABEL.get(name, name.replace("_", " "))
+        if name in DRAG_OPS:
+            if self.drag_undo is not None and self.drag_undo[0] != label:
+                push_undo(self.drag_undo[0])
+            self.drag_undo = (label, time.time())
+            return
+        if self.drag_undo is not None:
+            push_undo(self.drag_undo[0])
+            self.drag_undo = None
+        push_undo(label)
+
+    def build_state(self):
+        """runs on Blender's main thread; the web server only hands out the copy"""
+        self.state_time = time.time()
+        try:
+            extra = {}
+            for k, f in list(EXTRA_STATE.items()):
+                try:
+                    extra[k] = f()
+                except Exception as ex:
+                    extra[k] = {"error": str(ex)}
+            tools = [{"id": t["id"], "label": t["label"], "doc": t["doc"], "params": t["params"]} for t in TOOLS.values()]
+            sl = []
+            for s_ in CACHE.sliders:
+                d = dict(s_)
+                d["label"] = SLIDER_LABELS.get(s_["name"], s_["name"])
+                sl.append(d)
+            self.state_body = json.dumps({"version": CACHE.version, "topo": getattr(CACHE, "topo_version", 0), "status": CACHE.status,
+                                          "bones": CACHE.bones, "bbox": CACHE.bbox, "sliders": sl, "groups": CACHE.groups, "pivots": CACHE.pivots,
+                                          "tools": tools, "link": VERSION, "overlay": OVERLAY["mode"], "overlay_bone": OVERLAY["bone"], "extra": extra})
+        except Exception as ex:
+            traceback.print_exc()
+            self.state_body = json.dumps({"version": CACHE.version, "status": "error: %s" % ex, "extra": {}})
+
     # --- http side
-    def call(self, fn, arg, timeout=15.0):
-        job = Job(fn, arg)
+    def call(self, fn, arg, timeout=15.0, name=""):
+        job = Job(fn, arg, name)
         self.jobs.put(job)
         if not job.done.wait(timeout):
-            raise RuntimeError("Blender did not answer (is it busy or in a modal operation?)")
+            with job.lock:
+                if job.state == "queued":
+                    job.state = "cancelled"
+                    raise RuntimeError("Blender did not answer (is it busy or in a modal operation?). The command was cancelled, nothing changed.")
+            if not job.done.wait(120.0):
+                raise RuntimeError("Blender is still working on it; it will finish, so wait before trying again")
         if job.error:
             raise RuntimeError(job.error)
         return job.result
 
     def state_json(self):
-        tools = [{"id": t["id"], "label": t["label"], "doc": t["doc"], "params": t["params"]} for t in TOOLS.values()]
-        sl = []
-        for s in CACHE.sliders:
-            d = dict(s)
-            d["label"] = SLIDER_LABELS.get(s["name"], s["name"])
-            sl.append(d)
-        return json.dumps({"version": CACHE.version, "status": CACHE.status, "bones": CACHE.bones, "bbox": CACHE.bbox, "sliders": sl, "groups": CACHE.groups, "pivots": CACHE.pivots,
-                           "tools": tools, "log": self.last_log, "link": VERSION, "overlay": OVERLAY["mode"], "overlay_bone": OVERLAY["bone"],
-                           "extra": {k: f() for k, f in EXTRA_STATE.items()}})
+        """safe on any thread: the state made by build_state, plus the last message"""
+        body_ = self.state_body
+        if len(body_) < 2 or body_[0] != "{":
+            body_ = "{}"
+        return '{"log": %s%s%s' % (json.dumps(self.last_log), ", " if len(body_) > 2 else "", body_[1:])
 
     def start(self, open_browser=True):
         link = self
@@ -456,7 +659,7 @@ class Link:
             def _auth(self):
                 q = parse_qs(urlparse(self.path).query)
                 tok = self.headers.get("X-Token") or (q.get("t") or [""])[0]
-                return secrets.compare_digest(tok, link.token)
+                return secrets.compare_digest(tok.encode("utf-8", "replace"), link.token.encode("ascii"))     # bytes: a non-ASCII token is just wrong, not a crash
 
             def do_GET(self):
                 if not self._ok_origin() or not self._auth():
@@ -468,7 +671,19 @@ class Link:
                 if path == "/api/state":
                     return self._send(200, link.state_json().encode("utf-8"))
                 if path == "/api/mesh":
-                    return self._send(200, CACHE.mesh_bytes, "application/octet-stream")
+                    q = parse_qs(urlparse(self.path).query)
+                    have = (q.get("topo") or [""])[0]
+                    topo, mb, light = getattr(CACHE, "payload", None) or (0, CACHE.mesh_bytes, b"")
+                    same = have == str(topo) and len(light) > 8
+                    self.send_response(200)
+                    out = light if same else mb
+                    self.send_header("Content-Type", "application/octet-stream")
+                    self.send_header("Content-Length", str(len(out)))
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("X-Topo", str(topo))
+                    self.send_header("X-Same-Topo", "1" if same else "0")
+                    self.end_headers()
+                    return self.wfile.write(out)
                 if path in EXTRA_GET:
                     try:
                         body_, ctype = EXTRA_GET[path](parse_qs(urlparse(self.path).query))
@@ -486,9 +701,8 @@ class Link:
                     op = OPS.get(msg.get("op"))
                     if op is None:
                         return self._send(400, b'{"error":"unknown op"}')
-                    res = link.call(op, msg)
+                    res = link.call(op, msg, name=msg.get("op"))
                     link.last_log = res or ""
-                    CACHE.sig = None
                     return self._send(200, json.dumps({"ok": True, "message": res}).encode("utf-8"))
                 except Exception as ex:
                     link.last_log = "error: %s" % ex
@@ -507,8 +721,9 @@ class Link:
         self.running = True
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
-        load_user_tools()
+        self.last_log = load_user_tools()
         CACHE.sig = None
+        self.build_state()
         if not bpy.app.background:
             bpy.app.timers.register(self.pump, first_interval=0.05, persistent=True)
         if open_browser and not bpy.app.background:
@@ -520,6 +735,11 @@ class Link:
 
     def stop(self):
         self.running = False
+        try:
+            if bpy.app.timers.is_registered(self.pump):
+                bpy.app.timers.unregister(self.pump)
+        except Exception:
+            pass
         if self.server is not None:
             try:
                 self.server.shutdown()
@@ -529,11 +749,25 @@ class Link:
         self.server = None
 
 
+CURRENT = {"link": None}         # the running link. Kept here, not only in driver_namespace, which Blender empties when a file loads
+
+
+def current():
+    lk = CURRENT["link"] or bpy.app.driver_namespace.get(NS_KEY)
+    return lk if (lk is not None and lk.running) else None
+
+
+def stop():
+    for lk in (CURRENT["link"], bpy.app.driver_namespace.get(NS_KEY)):
+        if lk is not None:
+            lk.stop()
+    CURRENT["link"] = None
+
+
 def start(open_browser=True):
-    old = bpy.app.driver_namespace.get(NS_KEY)
-    if old is not None:
-        old.stop()
+    stop()
     lk = Link()
+    CURRENT["link"] = lk
     bpy.app.driver_namespace[NS_KEY] = lk
     url = lk.start(open_browser)
     return lk, url

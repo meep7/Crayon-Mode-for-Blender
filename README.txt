@@ -1,7 +1,8 @@
-CRAYON MODE (FOR BLENDER)  -  version 3.5
+CRAYON MODE (FOR BLENDER)  -  version 3.6
 A browser page that mirrors Blender live and lets you shape your model with sliders and your own tools. Blender 2.82 or newer.
 
 INSTALL (once)
+ 0. To make the zip from the repo: python extras/build_zip.py  (writes dist/Crayon Mode (For Blender).zip).
  1. Blender > Edit > Preferences > Add-ons > Install... > pick "Crayon Mode (For Blender).zip" > tick "Development: Crayon Mode (For Blender)".
  2. In the add-on's preferences set "My tools folder" (suggested: C:\Users\<you>\CrayonMode\tools). Leave autostart on.
     Blender now starts Crayon Mode by itself and opens the page. Sidebar (N) > Crayon tab: Start / Stop / Open page / Open tools folder.
@@ -18,7 +19,7 @@ WHAT YOU GET
  * Pose tester: ten test poses (T-pose, arms up, idle, walk, punch, hurt, crouch, jump tuck...), looping animations (idle breathing, walk, punch, hurt)
    with a speed slider, and sliders for any bone (swing / tip / twist, plus a move for hips and root). "mirror L/R" copies a bone's values to the other side.
    The mirror shows the real skinned mesh as Blender computes it (same as the Armature modifier), so it exposes bad weights. Reset pose clears it.
-   (It only changes the pose of Deosin_Rig; Reset pose, or Alt+R/Alt+G/Alt+S in Blender's pose mode, returns it to rest. Poses are not saved into the file by the add-on.)
+   (It only changes the pose of the rig; Reset pose, or Alt+R/Alt+G/Alt+S in Blender's pose mode, returns it to rest. Poses are not saved into the file by the add-on.)
  * Weights and skin check: colour overlays on the mirror: Bone weights (pick a bone), Stretch (how much the skin is stretched or squashed in the
    current pose, red = 40% or more), Problems (no weights / more than 4 bones / weights not adding up to 1). Fix buttons: Smooth weights (all bones or one
    bone), Normalize, Limit to 4 bones (what Godot's default skinning handles), Fill unweighted. Each fix is one undo step in Blender.
@@ -32,7 +33,7 @@ ALSO IN THIS ZIP
  * web/index.html : the page itself (re-read every time you refresh the browser).
 
 NOTES
- * Sliders need the Deosin_Rig bone names. Everything runs only on this computer (127.0.0.1) and is protected by a secret token in the page address.
+ * Sliders, the Deosin starter and test poses work on any humanoid rig whose bones are matched to body parts (Body shape > Rig bones). Everything runs only on this computer (127.0.0.1) and is protected by a secret token in the page address.
  * Apply to mesh refuses if the mesh has other shape keys; apply or delete those first.
 
 
@@ -47,6 +48,25 @@ BODY COMPOSITION (v3.2) - works on any model
 5. "Apply to mesh" bakes the result (only works if no other shape keys exist).
 Notes: tested in Blender 5.3 headless only, not in 2.82. Extreme settings can still fold a few
 triangles (arm/torso, mouth). Relief amplitudes are first guesses; edit them per group in the table.
+
+NEW IN 3.6: Fixes for the 16 known bugs
+ * Other rigs: body sliders, the Deosin starter and the test poses now work on any humanoid rig. Bones are matched to body parts by
+   name (Deosin, Mixamo, Rigify, Blender metarig, Unreal, Unity/VRM), and the body is fitted to the Deosin's size and facing, so
+   the sliders give the same shapes on a turned or smaller model. Set any part it can't find under Body shape > Rig bones (saved in the rig).
+   Test poses turn bones about the body's own axes (they used to say world axes but used the rig's). Mirror L/R only pairs a bone with a
+   real other-side bone (arm.L / arm.R, LeftArm / RightArm), not any name ending in L or R. A mesh with no rig no longer borrows Deosin_Rig.
+ * Weights: Normalize, Limit to 4 bones, Fill unweighted, Smooth, the overlays and the check only count skin-weight (bone) groups;
+   fat_*, muscle_* and bone_* groups are left alone. Weights are read once and kept until they change, so big meshes stay quick.
+ * File > Open stops the old link first (no more second server). Blender text blocks named tool_* only run when Auto Run Python
+   Scripts is on. The page's state is built on Blender's main thread. A command that times out is cancelled if it hasn't started.
+ * The mirror follows the object's rotation and scale. The pose preview works with Subdivision or Mirror modifiers after the Armature
+   modifier (it turns them off for the preview only and says so if it can't).
+ * Undo: one Blender undo step after each change (not before it); a slider drag or pose drag is one step; view-only buttons add none.
+ * Failed commands change nothing: Create sliders checks the rig before adding a Basis key, a starter paints before it makes groups,
+   Rebuild skips empty groups. With no mesh you get "Pick a mesh first" instead of a Python error.
+ * tools/example_starter.py uses link.write_group, so it works whatever folder the add-on is in. extras/build_zip.py makes the zip.
+ * Page: triangles are sent only when the mesh's faces change (faster updates); quick Fat/Muscle and group Strength moves are never
+   dropped; a token with odd characters gets a plain "forbidden" instead of a dropped connection.
 
 NEW IN 3.5: Spikes, rows and one-by-one changes
  * New "Spikes" texture: sharp spikes that grow from single vertices. Settings: direction they lean toward, base (how wide the

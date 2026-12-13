@@ -15,7 +15,7 @@ import json
 import numpy as np
 import bpy
 
-from .core import OPS, EXTRA_STATE, CM_PREFIX, TARGET, STARTER_HOOK, body, rig
+from .core import OPS, EXTRA_STATE, CM_PREFIX, TARGET, STARTER_HOOK, WRITE_GROUP_HOOK, body, need_body, rig, weights_changed, weight_table
 from .weights import weight_matrix, edges_of, neighbor_avg
 
 RELIEF_KEY = CM_PREFIX + "bones"
@@ -227,19 +227,20 @@ def group_delta(ob, gname, w, P, N, spec):
 
 
 def op_build(p=None):
-    ob = body()
-    if ob is None:
-        raise RuntimeError("no mesh object")
+    ob = need_body()
     if ob.mode != "OBJECT":
         bpy.ops.object.mode_set(mode="OBJECT")
-    names = group_names(ob, FAMILIES)
+    W = weight_matrix(ob)
+    all_names = group_names(ob, FAMILIES)
+    names = [g for g in all_names if (W[:, ob.vertex_groups[g].index] > 1e-4).any()]      # unpainted groups make no keys
     if not names:
+        if all_names:
+            raise RuntimeError("the fat_* and muscle_* groups are all empty: paint some of them in Blender (Weight Paint), or press 'Make starter groups'")
         raise RuntimeError("no fat_* or muscle_* vertex groups yet. Press 'Make starter groups' or paint some in Blender (e.g. fat_belly, muscle_chest).")
     spec = get_spec(ob)
     P = basis_positions(ob)
     N = vertex_normals(ob, P)
     S = smoothed_surface(ob, P)
-    W = weight_matrix(ob)
     th = local_thickness(ob, P, N)
     deltas = {}
     total = np.zeros(len(P))
@@ -306,7 +307,7 @@ def apply_values(ob):
 
 
 def op_set(p):
-    ob = body()
+    ob = need_body()
     st = get_state(ob)
     for k in ("fat", "muscle", "relief"):
         if k in p:
@@ -319,7 +320,7 @@ def op_set(p):
 
 
 def op_T(p):
-    ob = body()
+    ob = need_body()
     spec = get_spec(ob)
     g = p["group"]
     s = spec.get(g, {})
@@ -331,7 +332,7 @@ def op_T(p):
 
 
 def op_reset(_p=None):
-    ob = body()
+    ob = need_body()
     st = get_state(ob)
     st["fat"] = 0.0
     st["muscle"] = 0.0
@@ -341,7 +342,7 @@ def op_reset(_p=None):
 
 
 def op_remove(_p=None):
-    ob = body()
+    ob = need_body()
     sk = ob.data.shape_keys
     if sk is not None:
         for kb in list(sk.key_blocks):
@@ -352,7 +353,7 @@ def op_remove(_p=None):
 
 
 def op_relief_edit(p):
-    ob = body()
+    ob = need_body()
     kb = key_for(ob, RELIEF_KEY)
     if kb is None:
         raise RuntimeError("there is no bones relief yet (press 'Make starter groups' or 'Rebuild bones relief')")
@@ -401,16 +402,18 @@ def relief_spec(spec, g):
 
 
 def op_relief_build(_p=None):
-    ob = body()
+    ob = need_body()
     if ob.mode != "OBJECT":
         bpy.ops.object.mode_set(mode="OBJECT")
     names = group_names(ob, ("bone_",))
     if not names:
         raise RuntimeError("no bone_* vertex groups yet (ribs, cheekbone, collarbone...). Press 'Make template groups' or paint some.")
+    W = weight_matrix(ob)
+    if not any((W[:, ob.vertex_groups[g].index] > 1e-4).any() for g in names):
+        raise RuntimeError("the bone_* groups are all empty: paint some of them in Blender (Weight Paint), or press 'Make starter groups'")
     spec = get_spec(ob)
     P = basis_positions(ob)
     N = vertex_normals(ob, P)
-    W = weight_matrix(ob)
     delta = np.zeros_like(P)
     for g in names:
         s = relief_spec(spec, g)
@@ -437,7 +440,7 @@ def op_relief_build(_p=None):
 
 
 def op_relief_style(p):
-    ob = body()
+    ob = need_body()
     spec = get_spec(ob)
     g = p["group"]
     s = spec.get(g, {})
@@ -470,7 +473,7 @@ TEMPLATE = {
 
 
 def op_template(_p=None):
-    ob = body()
+    ob = need_body()
     spec = get_spec(ob)
     made = 0
     for g, s in TEMPLATE.items():
@@ -506,20 +509,32 @@ def write_group(ob, name, w, T=None, spec_extra=None):
             continue
         idx = np.where(q == level)[0]
         g.add([int(i) for i in idx], float(level) / 50.0, "REPLACE")
+    weights_changed(ob)
+    return g
+
+
+WRITE_GROUP_HOOK[0] = write_group
 
 
 def op_starter(p):
-    ob = body()
+    ob = need_body()
     if ob.mode != "OBJECT":
         bpy.ops.object.mode_set(mode="OBJECT")
     name = p["name"]
     if name not in STARTERS:
         raise RuntimeError("unknown starter " + str(name))
+    msg = STARTERS[name]["fn"](ob)          # paint first: a starter that can't handle this model stops before anything is made
     op_template()
-    msg = STARTERS[name]["fn"](ob)
-    op_build()
-    op_relief_build()
-    return "%s. Fat, muscle and bones relief built." % (msg or name)
+    W = weight_table(ob)
+    painted = lambda pre: any(float(W[:, g.index].max(initial=0.0)) > 1e-4 for g in ob.vertex_groups if g.name.startswith(pre))
+    done = []
+    if painted(("fat_", "muscle_")):
+        op_build()
+        done.append("fat, muscle")
+    if painted(("bone_",)):
+        op_relief_build()
+        done.append("bones relief")
+    return "%s. %s built." % (msg or name, " and ".join(done).capitalize() if done else "Nothing")
 
 
 def op_set_target(p):
@@ -550,7 +565,7 @@ OPS.update({"cm_relief_build": op_relief_build, "cm_relief_style": op_relief_sty
 
 
 def op_dir(p):
-    ob = body()
+    ob = need_body()
     spec = get_spec(ob)
     g = p["group"]
     s = spec.get(g, {})

@@ -6,11 +6,12 @@ problems (no weights, more than 4 bones, weights not adding up to 1). Fix tools:
 import numpy as np
 import bpy
 
-from .core import OVERLAY, HEAT_SUM_HOOK, HEAT_BUILD_HOOK, EXTRA_OVERLAYS, EXTRA_STATE, OPS, CACHE, body
+from .core import OVERLAY, HEAT_SUM_HOOK, HEAT_BUILD_HOOK, EXTRA_OVERLAYS, EXTRA_STATE, OPS, CACHE, body, need_body, rig, weight_table, weights_version, weights_changed
+
+NOT_BONES = ("fat_", "muscle_", "bone_")       # body-composition groups: painted areas, not skin weights
 
 STATS = {"text": "", "unweighted": 0, "over_limit": 0, "not_one": 0, "groups": 0}
 _adj = {"key": None, "E": None, "cnt": None}
-_last = {"W": None}
 
 
 def edges_of(ob):
@@ -27,14 +28,28 @@ def edges_of(ob):
 
 
 def weight_matrix(ob):
-    me = ob.data
-    n = len(me.vertices)
-    G = len(ob.vertex_groups)
-    W = np.zeros((n, max(G, 1)))
-    for v in me.vertices:
-        for ge in v.groups:
-            W[v.index, ge.group] = ge.weight
-    return W
+    """all weights, (vertices x groups); a copy, so callers may change it"""
+    return weight_table(ob).copy()
+
+
+def bone_columns(ob):
+    """indices of the vertex groups that are skin weights: groups named after a bone of the mesh's rig
+    (deforming bones, if the rig marks any). Without a rig: every group except the body-composition ones."""
+    r = rig()
+    if r is not None:
+        names = {b.name for b in r.data.bones if b.use_deform} or {b.name for b in r.data.bones}
+        cols = [g.index for g in ob.vertex_groups if g.name in names]
+    else:
+        cols = [g.index for g in ob.vertex_groups if not g.name.startswith(NOT_BONES)]
+    return np.array(cols, dtype=np.int64)
+
+
+def bone_weights(ob, W=None):
+    W = weight_table(ob) if W is None else W
+    cols = bone_columns(ob)
+    if len(cols) == 0:
+        return np.zeros((W.shape[0], 1)), cols
+    return W[:, cols], cols
 
 
 def neighbor_avg(ob, W):
@@ -59,16 +74,14 @@ def write_weights(ob, Wn, Wo, eps=1e-4):
             elif old > eps:
                 groups[g].remove([i])
     ob.data.update()
+    weights_changed(ob)
     return len(changed)
 
 
 def checksum(ob):
     if OVERLAY["mode"] not in ("weights", "problems"):
         return 0.0
-    W = weight_matrix(ob)
-    _last["W"] = W
-    n = W.shape[0]
-    return float((W * (1.0 + (np.arange(n) % 13)[:, None] * 0.07 + np.arange(W.shape[1])[None, :] * 0.031)).sum())
+    return float(weights_version(ob))         # the weights are read again only after they change
 
 
 def analyse(W, limit=4):
@@ -93,12 +106,12 @@ def heat_build(ob, rest, posed, tris):
         np.maximum.at(h, E[:, 0], r)
         np.maximum.at(h, E[:, 1], r)
         return np.clip(h / 0.4, 0.0, 1.0)
-    W = _last["W"] if _last["W"] is not None and _last["W"].shape[0] == n else weight_matrix(ob)
+    W = weight_table(ob)
     if mode == "weights":
         g = ob.vertex_groups.get(OVERLAY["bone"])
         return W[:, g.index].copy() if g is not None else np.zeros(n)
     if mode == "problems":
-        un, over, not1 = analyse(W)
+        un, over, not1 = analyse(bone_weights(ob, W)[0])
         h = np.zeros(n)
         h[not1] = 0.6
         h[over] = 0.8
@@ -112,10 +125,11 @@ HEAT_BUILD_HOOK[0] = heat_build
 
 
 def refresh_stats(ob):
-    W = weight_matrix(ob)
-    un, over, not1 = analyse(W)
-    names = {b.name for b in bpy.data.objects[ob.parent.name].data.bones} if (ob.parent is not None and ob.parent.type == "ARMATURE") else set()
-    orphan = [g.name for g in ob.vertex_groups if names and g.name not in names]
+    B, cols = bone_weights(ob)
+    un, over, not1 = analyse(B)
+    r = rig()
+    names = {b.name for b in r.data.bones} if r is not None else set()
+    orphan = [g.name for g in ob.vertex_groups if names and g.name not in names and not g.name.startswith(NOT_BONES)]
     STATS.update(unweighted=int(un.sum()), over_limit=int(over.sum()), not_one=int(not1.sum()), groups=len(ob.vertex_groups))
     STATS["text"] = "%d with no weights, %d with more than 4 bones, %d not adding up to 1%s" % (
         STATS["unweighted"], STATS["over_limit"], STATS["not_one"], ("; groups with no bone: " + ", ".join(orphan)) if orphan else "")
@@ -131,10 +145,8 @@ def _need_object_mode(ob):
 
 
 def _undo(msg):
-    try:
-        bpy.ops.ed.undo_push(message="Crayon: " + msg)
-    except Exception:
-        pass
+    """kept for tool files that call it; the page's commands get their undo step after the change (core.Link.after_change)"""
+    return None
 
 
 def op_overlay(p):
@@ -154,81 +166,103 @@ def op_overlay(p):
 
 
 def op_check(_p=None):
-    ob = body()
+    ob = need_body()
     OVERLAY["mode"] = "problems"
     return "problems in red/orange: " + refresh_stats(ob)
 
 
+def _need_bones(ob, W):
+    B, cols = bone_weights(ob, W)
+    if len(cols) == 0:
+        raise RuntimeError("%s has no skin-weight groups (vertex groups named after the rig's bones)" % ob.name)
+    return B, cols
+
+
 def op_normalize(_p=None):
-    ob = body()
+    ob = need_body()
     _need_object_mode(ob)
-    _undo("normalize weights")
     W = weight_matrix(ob)
-    s = W.sum(axis=1)
-    Wn = W / np.maximum(s, 1e-9)[:, None]
-    Wn[s < 1e-6] = 0.0
+    B, cols = _need_bones(ob, W)
+    s = B.sum(axis=1)
+    Bn = B / np.maximum(s, 1e-9)[:, None]
+    Bn[s < 1e-6] = 0.0
+    Wn = W.copy()
+    Wn[:, cols] = Bn
     k = write_weights(ob, Wn, W)
     return "normalized: %d vertices changed. %s" % (k, refresh_stats(ob))
 
 
 def op_limit(p):
-    ob = body()
+    ob = need_body()
     _need_object_mode(ob)
-    _undo("limit weights")
     lim = max(1, int(p.get("max", 4)))
     W = weight_matrix(ob)
-    Wn = W.copy()
-    order = np.argsort(-Wn, axis=1)
+    B, cols = _need_bones(ob, W)
+    Bn = B.copy()
+    order = np.argsort(-Bn, axis=1)
     drop = order[:, lim:]
-    rows = np.arange(Wn.shape[0])[:, None]
-    Wn[rows, drop] = 0.0
-    s = Wn.sum(axis=1)
-    Wn = Wn / np.maximum(s, 1e-9)[:, None]
-    Wn[s < 1e-6] = 0.0
+    rows = np.arange(Bn.shape[0])[:, None]
+    Bn[rows, drop] = 0.0
+    s = Bn.sum(axis=1)
+    Bn = Bn / np.maximum(s, 1e-9)[:, None]
+    Bn[s < 1e-6] = 0.0
+    Wn = W.copy()
+    Wn[:, cols] = Bn
     k = write_weights(ob, Wn, W)
     return "limited to %d bones per vertex: %d vertices changed. %s" % (lim, k, refresh_stats(ob))
 
 
 def op_smooth(p):
-    ob = body()
+    ob = need_body()
     _need_object_mode(ob)
-    _undo("smooth weights")
     its = max(1, int(p.get("iterations", 2)))
     st = float(p.get("strength", 0.5))
     bone = p.get("bone") or "*"
     W = weight_matrix(ob)
     Wn = W.copy()
     if bone == "*":
+        B, cols = _need_bones(ob, W)
+        Bn = B.copy()
         for _ in range(its):
-            Wn = (1.0 - st) * Wn + st * neighbor_avg(ob, Wn)
-        s = Wn.sum(axis=1)
-        Wn = Wn / np.maximum(s, 1e-9)[:, None]
-        Wn[s < 1e-6] = 0.0
+            Bn = (1.0 - st) * Bn + st * neighbor_avg(ob, Bn)
+        s = Bn.sum(axis=1)
+        Bn = Bn / np.maximum(s, 1e-9)[:, None]
+        Bn[s < 1e-6] = 0.0
+        Wn[:, cols] = Bn
     else:
         g = ob.vertex_groups.get(bone)
         if g is None:
             raise RuntimeError("no vertex group " + bone)
         gi = g.index
-        for _ in range(its):
+        cols = list(bone_columns(ob))
+        if gi not in cols:                                   # not a skin-weight group (e.g. fat_belly): smooth just that group
             col = Wn[:, gi:gi + 1]
-            Wn[:, gi:gi + 1] = (1.0 - st) * col + st * neighbor_avg(ob, col)
-        others = np.delete(Wn, gi, axis=1)
-        so = others.sum(axis=1)
-        target = np.clip(1.0 - Wn[:, gi], 0.0, 1.0)
-        scale = np.where(so > 1e-9, target / np.maximum(so, 1e-9), 0.0)
-        others = others * scale[:, None]
-        col = np.where((so <= 1e-9) & (W[:, gi] > 1e-6), 1.0, Wn[:, gi])     # a vertex that only had this bone keeps full weight
-        Wn = np.insert(others, gi, col, axis=1)
+            for _ in range(its):
+                col = (1.0 - st) * col + st * neighbor_avg(ob, col)
+            Wn[:, gi:gi + 1] = col
+        else:
+            B = Wn[:, cols]
+            bi = cols.index(gi)
+            for _ in range(its):
+                c = B[:, bi:bi + 1]
+                B[:, bi:bi + 1] = (1.0 - st) * c + st * neighbor_avg(ob, c)
+            others = np.delete(B, bi, axis=1)
+            so = others.sum(axis=1)
+            target = np.clip(1.0 - B[:, bi], 0.0, 1.0)
+            scale = np.where(so > 1e-9, target / np.maximum(so, 1e-9), 0.0)
+            others = others * scale[:, None]
+            c = np.where((so <= 1e-9) & (W[:, gi] > 1e-6), 1.0, B[:, bi])     # a vertex that only had this bone keeps full weight
+            Wn[:, cols] = np.insert(others, bi, c, axis=1)
     k = write_weights(ob, Wn, W)
     return "smoothed %s: %d vertices changed" % ("all bones" if bone == "*" else bone, k)
 
 
 def op_fix_unweighted(_p=None):
-    ob = body()
+    ob = need_body()
     _need_object_mode(ob)
-    _undo("fill unweighted")
     W = weight_matrix(ob)
-    Wn = W.copy()
+    B, cols = _need_bones(ob, W)
+    Wn = B.copy()
     left = Wn.sum(axis=1) < 1e-6
     start = int(left.sum())
     for _ in range(60):
@@ -241,7 +275,9 @@ def op_fix_unweighted(_p=None):
         s = nb[got].sum(axis=1)
         Wn[got] = nb[got] / s[:, None]
         left = left & ~got
-    k = write_weights(ob, Wn, W)
+    Wfull = W.copy()
+    Wfull[:, cols] = Wn
+    write_weights(ob, Wfull, W)
     return "filled %d of %d unweighted vertices. %s" % (start - int(left.sum()), start, refresh_stats(ob))
 
 

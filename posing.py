@@ -1,7 +1,10 @@
 """Pose tester: put the rig into test poses, or play looping test animations, and watch the real skinned mesh in the page.
 
-A pose is {bone: [rx, ry, rz, tx, ty, tz]}: degrees about the WORLD axes (X forward, Y sideways, Z up), applied around the bone's own joint
-and carried down to its children, plus an optional move in metres. Left-side poses are mirrored to the right side automatically.
+A pose is {bone: [rx, ry, rz, tx, ty, tz]}: degrees about the BODY's axes, as the Deosin stands (X forward, Y sideways, Z up),
+applied around the bone's own joint and carried down to its children, plus an optional move in metres (Deosin-sized metres).
+The body's axes come from the rig itself (hips, neck, shoulders and feet), so a pose looks the same on a rig that faces another way,
+is rotated or scaled in the scene, or is a different size. A key can be a bone name or a body part (shoulderL, kneeR, ...): presets are
+written with body parts and land on whatever bones this rig uses for them (see rigmap.py). Left-side poses are mirrored to the right.
 Positive Y rotation tips the top of a bone forward; the left side of the body is -Y.
 """
 import math
@@ -12,6 +15,8 @@ import bpy
 from mathutils import Matrix
 
 from .core import OPS, EXTRA_STATE, TICKERS, CACHE, OVERLAY, rig
+from . import rigmap
+from .symmetry import mirror_group_name
 
 STATE = {"bones": {}, "preset": "Rest", "anim": None, "speed": 1.0, "t0": 0.0, "fps": 0.0, "last": 0.0}
 
@@ -31,12 +36,42 @@ def trans(t):
     return m
 
 
+def body_axes(r):
+    """(Q, s): Q turns the rig's armature-space directions into the body's axes, s its size relative to the Deosin.
+    Identity when the rig's hips/neck/shoulders can't be found (then the axes are the armature's own)."""
+    m = rigmap.bone_map(r, need_all=False)
+    if not all(k in m for k in ("hips", "neck", "shoulderL", "shoulderR")):
+        return np.eye(3), 1.0
+    bones = r.data.bones
+    J = {k: np.array(bones[m[k]].head_local) for k in ("hips", "neck", "shoulderL", "shoulderR")}
+    feet = [np.array(bones[m[a]].tail_local) - np.array(bones[m[a]].head_local) for a in ("ankleL", "ankleR") if a in m]
+    if feet:
+        J["foot"] = sum(feet) / len(feet)
+    f = rigmap.Frame(J)
+    return f.Q, f.s
+
+
+def to_bones(spec, r):
+    """keys that are body parts -> this rig's bone names (bone names stay as they are)"""
+    m = rigmap.bone_map(r, need_all=False)
+    names = r.data.bones
+    out = {}
+    for k, v in spec.items():
+        b = k if names.get(k) is not None else m.get(k)
+        if b is not None:
+            out[b] = list(v)
+    return out
+
+
 def apply_pose(spec):
-    """Each bone's local transform is  rest^-1 @ L @ rest , where L is the world-axes rotation about the bone's own joint.
-    Because the parent's pose cancels out, this does not depend on Blender's evaluation order (children simply inherit)."""
+    """Each bone's local transform is  rest^-1 @ L @ rest , where L is the body-axes rotation about the bone's own joint,
+    turned into armature space (Q^T R Q). Because the parent's pose cancels out, this does not depend on Blender's evaluation
+    order (children simply inherit)."""
     r = rig()
     if r is None:
         raise RuntimeError("no rig")
+    spec = to_bones(spec, r)
+    Q, s = body_axes(r)
     for b in r.data.bones:
         v = spec.get(b.name)
         rest = np.array([list(row) for row in b.matrix_local])
@@ -44,8 +79,8 @@ def apply_pose(spec):
             v = list(v) + [0.0] * (6 - len(v))
             h = np.array(b.head_local)
             R4 = np.eye(4)
-            R4[:3, :3] = rot(v[0], v[1], v[2])
-            L = trans(v[3:6]) @ trans(h) @ R4 @ trans(-h)
+            R4[:3, :3] = Q.T @ rot(v[0], v[1], v[2]) @ Q
+            L = trans(Q.T @ np.array(v[3:6], float) / s) @ trans(h) @ R4 @ trans(-h)
             basis = np.linalg.inv(rest) @ L @ rest
         else:
             basis = np.eye(4)
@@ -54,12 +89,13 @@ def apply_pose(spec):
     CACHE.sig = None
 
 
-def mirror_name(n):
-    if n.endswith("L"):
-        return n[:-1] + "R"
-    if n.endswith("R"):
-        return n[:-1] + "L"
-    return None
+def mirror_name(n, names=None):
+    """the other side's bone (shoulderL <-> shoulderR, arm.L <-> arm.R, LeftArm <-> RightArm), or None for a middle bone.
+    With names given, the other side must be one of them (so a bone that only happens to end in L or R isn't a side)."""
+    m = mirror_group_name(n)
+    if m is None or m == n or (names is not None and m not in names):
+        return None
+    return m
 
 
 def mirror_vals(v):
@@ -72,7 +108,7 @@ def sym(left, centre=None):
     out = {}
     for k, v in left.items():
         out[k] = list(v)
-        m = mirror_name(k)
+        m = mirror_name(k, rigmap.ROLES)
         if m:
             out[m] = mirror_vals(v)
     for k, v in (centre or {}).items():
@@ -174,7 +210,8 @@ def tick():
     STATE["last"] = now
     STATE["fps"] = 0.8 * STATE["fps"] + 0.2 * (1.0 / max(dt, 1e-3))
     t = (now - STATE["t0"]) * STATE["speed"]
-    spec = ANIMS[name](t)
+    r = rig()
+    spec = to_bones(ANIMS[name](t), r) if r is not None else ANIMS[name](t)
     STATE["bones"] = {k: [round(x, 3) for x in v] for k, v in spec.items()}
     apply_pose(spec)
 
@@ -189,7 +226,8 @@ def op_pose_preset(p):
         raise RuntimeError("unknown pose " + str(name))
     STATE["anim"] = None
     STATE["preset"] = name
-    STATE["bones"] = {k: list(v) for k, v in PRESETS[name].items()}
+    r = rig()
+    STATE["bones"] = to_bones(PRESETS[name], r) if r is not None else {k: list(v) for k, v in PRESETS[name].items()}
     apply_pose(STATE["bones"])
     return "pose: " + name
 
@@ -203,7 +241,8 @@ def op_pose_bone(p):
     vals[int(p["i"])] = float(p["value"])
     STATE["bones"][bone] = vals
     if p.get("mirror"):
-        m = mirror_name(bone)
+        r = rig()
+        m = mirror_name(bone, set(r.data.bones.keys()) if r is not None else ())
         if m:
             STATE["bones"][m] = mirror_vals(vals)
     apply_pose(STATE["bones"])

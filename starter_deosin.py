@@ -1,4 +1,5 @@
-"""Starter profile for the Deosin (21-bone Deosin_Rig). It only PAINTS the template groups (fat_*, muscle_*, bone_*) from the rig and the skin weights.
+"""Starter profile made on the Deosin. It works on any humanoid rig whose bones Crayon Mode can match to body parts
+(Deosin, Mixamo, Rigify, the Blender metarig, Unreal, Unity/VRM names, or bones you set under Body shape > Rig bones). It only PAINTS the template groups (fat_*, muscle_*, bone_*) from the rig and the skin weights.
 Nothing else in Crayon Mode depends on it: another model gets its own profile (see tools/example_starter.py) or you paint the groups by hand."""
 import json
 
@@ -13,8 +14,8 @@ from .sliders import Region
 def paint(ob):
     r = rig()
     if r is None:
-        raise RuntimeError("this starter needs the Deosin_Rig bones")
-    R = Region(ob, r)
+        raise RuntimeError("this starter needs a humanoid rig: parent %s to an armature or give it an Armature modifier" % ob.name)
+    R = Region(ob, r)                         # body parts by role, positions fitted onto the Deosin's size and facing
     P, N = R.P, R.N
     x, y, z = P[:, 0], P[:, 1], P[:, 2]
     ay = np.abs(y)
@@ -86,11 +87,11 @@ def paint(ob):
     for name, w in G.items():
         write_group(ob, name, w)
         s = spec.get(name, dict(TEMPLATE.get(name, {})))
-        if name in radial:
-            s["dir"] = "radial:" + radial[name]
+        if name in radial:                    # the rig's own bone names, so radial pushes follow this rig
+            s["dir"] = "radial:" + ",".join(R.bones[role] for role in radial[name].split(","))
         spec[name] = s
     save(ob, "cm_spec", spec)
-    return "painted %d groups from the Deosin rig" % len(G)
+    return "painted %d groups from the rig %s" % (len(G), r.name)
 
 
-register_starter("Deosin (21-bone rig)", paint, "Paints fat_*, muscle_* and bone_* groups for the Deosin from its rig and skin weights")
+register_starter("Deosin (21-bone rig)", paint, "Paints fat_*, muscle_* and bone_* groups from the rig and skin weights (made on the Deosin; any humanoid rig)")

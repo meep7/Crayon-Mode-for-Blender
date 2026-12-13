@@ -2,14 +2,22 @@
 import numpy as np
 import bpy
 
-from .core import PREFIX, OWN_PREFIXES, CACHE, OPS, SLIDER_LABELS, body, rig, ss, gauss
+from .core import PREFIX, OWN_PREFIXES, CACHE, OPS, SLIDER_LABELS, body, need_body, rig, ss, gauss, weight_table
+from . import rigmap
 
 
 # ------------------------------------------------------------------ the body-shape sliders (shape keys made from the CURRENT mesh)
 class Region:
-    """Where things are on this particular body, found from the rig (so it follows your edits) and the vertex groups."""
+    """Where things are on this particular body, found from the rig (so it follows your edits) and the vertex groups.
+
+    The maths below was made on the Deosin (2.1 m, facing +X). Any humanoid rig works: its bones are matched to body parts
+    (rigmap.py), and the body is fitted onto the Deosin's size and facing (rigmap.Frame). P, N and joint[...] are in that fitted
+    space; P_local is the mesh as it is, and offsets go back with frame.offsets_back."""
 
     def __init__(self, ob, r):
+        if r is None:
+            raise RuntimeError("%s has no rig: parent it to an armature or give it an Armature modifier" % ob.name)
+        bm = rigmap.bone_map(r)                      # every body part must be found, before anything is changed
         me = ob.data
         n = len(me.vertices)
         keys = me.shape_keys
@@ -18,35 +26,35 @@ class Region:
             keys.key_blocks[0].data.foreach_get("co", co)
         else:
             me.vertices.foreach_get("co", co)
-        self.P = co.reshape(n, 3).astype(np.float64)
+        self.P_local = co.reshape(n, 3).astype(np.float64)
+        P = self.P_local
         me.calc_loop_triangles()
         t = np.empty(len(me.loop_triangles) * 3, dtype=np.int32)
         me.loop_triangles.foreach_get("vertices", t)
         tri = t.reshape(-1, 3)
-        fn = np.cross(self.P[tri[:, 1]] - self.P[tri[:, 0]], self.P[tri[:, 2]] - self.P[tri[:, 0]])
-        N = np.zeros_like(self.P)
+        fn = np.cross(P[tri[:, 1]] - P[tri[:, 0]], P[tri[:, 2]] - P[tri[:, 0]])
+        N = np.zeros_like(P)
         for k in range(3):
             np.add.at(N, tri[:, k], fn)
-        self.N = N / np.maximum(np.linalg.norm(N, axis=1), 1e-12)[:, None]
+        N = N / np.maximum(np.linalg.norm(N, axis=1), 1e-12)[:, None]
         e = np.empty(len(me.edges) * 2, dtype=np.int32)
         me.edges.foreach_get("vertices", e)
         self.E = e.reshape(-1, 2)
-        self.groups = {}
-        names = {g.index: g.name for g in ob.vertex_groups}
-        for gname in names.values():
-            self.groups[gname] = np.zeros(n)
-        for v in me.vertices:
-            for ge in v.groups:
-                self.groups[names[ge.group]][v.index] = ge.weight
+        W = weight_table(ob)
+        self.groups = {g.name: W[:, g.index] for g in ob.vertex_groups}
+        self.bones = dict(bm)                        # body part -> bone name on this rig
+        for role, bname in bm.items():               # skin weights by body part too (g("chest") on any rig)
+            self.groups.setdefault(role, self.groups.get(bname, np.zeros(n)))
         inv = ob.matrix_world.inverted()
-        self.joint = {}
-        if r is not None:
-            for b in r.data.bones:
-                w = r.matrix_world @ b.head_local
-                self.joint[b.name] = np.array(inv @ w)
-        for need in ("hips", "chest", "neck", "head", "shoulderL", "elbowL", "handL", "hipL", "kneeL", "ankleL", "shoulderR", "elbowR", "handR", "hipR", "kneeR", "ankleR"):
-            if need not in self.joint:
-                raise RuntimeError("the rig has no bone named %s (this tool expects the Deosin_Rig bones)" % need)
+        to_local = lambda v: np.array(inv @ (r.matrix_world @ v))
+        local_joint = {role: to_local(r.data.bones[bname].head_local) for role, bname in bm.items()}
+        feet = [to_local(r.data.bones[bm[a]].tail_local) - local_joint[a] for a in ("ankleL", "ankleR")]
+        local_joint["foot"] = (feet[0] + feet[1]) / 2.0
+        self.frame = rigmap.Frame(local_joint)
+        self.P = self.frame.points(P)
+        Nc = self.frame.dirs(N)
+        self.N = Nc / np.maximum(np.linalg.norm(Nc, axis=1), 1e-12)[:, None]
+        self.joint = {role: self.frame.points(j[None, :])[0] for role, j in local_joint.items() if role != "foot"}
         self.z_hips = self.joint["hips"][2]
         self.z_neck = self.joint["neck"][2]
         self.z_sh = self.joint["shoulderL"][2]
@@ -167,24 +175,22 @@ SLIDER_LABELS.update({PREFIX + k: lab for (k, lab, _f) in SLIDERS})
 
 
 def op_create_sliders(_p=None):
-    ob = body()
-    if ob is None:
-        raise RuntimeError("no mesh object")
+    ob = need_body()
     if ob.mode != "OBJECT":
         bpy.ops.object.mode_set(mode="OBJECT")
     me = ob.data
+    R = Region(ob, rig())                       # checks the rig first: nothing is changed if this body can't have sliders
+    offs = [(key, R.frame.offsets_back(fn(R))) for key, _label, fn in SLIDERS]
     if me.shape_keys is None:
         ob.shape_key_add(name="Basis", from_mix=False)
-    R = Region(ob, rig())
     for key, _label, fn in SLIDERS:
         name = PREFIX + key
         old = me.shape_keys.key_blocks.get(name)
         if old is not None:
             ob.shape_key_remove(old)
-    base = R.P
+    base = R.P_local
     made = 0
-    for key, _label, fn in SLIDERS:
-        off = fn(R)
+    for key, off in offs:
         kb = ob.shape_key_add(name=PREFIX + key, from_mix=False)
         kb.slider_min = -1.0
         kb.slider_max = 2.0
@@ -196,7 +202,7 @@ def op_create_sliders(_p=None):
 
 
 def op_set(p):
-    ob = body()
+    ob = need_body()
     kb = ob.data.shape_keys.key_blocks.get(p["name"]) if ob is not None and ob.data.shape_keys else None
     if kb is None or not kb.name.startswith(OWN_PREFIXES):
         raise RuntimeError("no such slider: %s" % p["name"])
