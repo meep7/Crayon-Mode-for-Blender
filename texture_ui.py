@@ -17,11 +17,21 @@ def _pattern_items(_self, _context):
 
 
 def _dir_items():
-    return [(k, k, "the tips point " + k) for k in texture.DIRECTIONS]
+    return [(k, k, "toward " + k) for k in texture.DIRECTIONS]
+
+
+_LAYOUT_TEXT = {"scattered": ("Scattered", "Placed at random"),
+                "rows_across": ("Rows across", "Rows stacked along Direction (rings around an arm or tail pointing that way)"),
+                "rows_along": ("Rows along", "Rows running along Direction (a ridge down a back)")}
+
+
+def _layout_items():
+    return [(k, _LAYOUT_TEXT[k][0], _LAYOUT_TEXT[k][1]) for k in texture.LAYOUTS]
 
 
 # pattern settings that Blender's panels can show (a pattern from a tools file can use these names; others are page-only)
-PARAM_PROPS = ("direction", "size", "shape", "length", "width", "lift", "edge", "vary", "randomness")
+PARAM_PROPS = ("direction", "size", "shape", "length", "width", "lift", "edge", "base", "thorn", "lean", "vary", "randomness",
+               "layout", "row_gap", "stagger", "rows")
 
 
 def _defaults(pid):
@@ -33,12 +43,16 @@ def _pattern_changed(self, _context):
     for k, v in _defaults(self.pattern).items():
         if k in PARAM_PROPS and v is not None:
             setattr(self, k, v)
+    pat = texture.PATTERNS.get(self.pattern)
+    if pat is not None:
+        self.height = pat.get("height", 0.25) * self.scale
+        self.falloff = pat.get("falloff", 1.0) * self.scale
 
 
 class _TextureProps:
     pattern: EnumProperty(name="Pattern", items=_pattern_items, update=_pattern_changed)
     auto_detail: BoolProperty(name="Auto detail", default=True,
-                              description="Pick the detail so that one scale or bump spans about 10 edges")
+                              description="Pick the detail so that one scale, bump or spike spans about 10 edges")
     detail: IntProperty(name="Detail", default=3, min=0, max=16,
                         description="Cuts per edge of the selected faces: more cuts, more vertices for the pattern")
     scale: FloatProperty(name="Scale", default=0.05, min=0.0005, soft_max=1.0, subtype="DISTANCE", unit="LENGTH",
@@ -50,7 +64,7 @@ class _TextureProps:
     seed: IntProperty(name="Seed", default=0, min=0, description="Another seed scatters them differently")
     smooth: FloatProperty(name="Round new vertices", default=0.0, min=0.0, max=1.0,
                           description="0 = new vertices lie on the old flat faces, 1 = they follow the curve of the surface")
-    direction: EnumProperty(name="Tips point", items=_dir_items(), default="down")
+    direction: EnumProperty(name="Direction", items=_dir_items(), default="down")
     size: FloatProperty(name="Bump size", default=0.5, min=0.1, max=1.0)
     shape: FloatProperty(name="Roundness", default=0.5, min=0.0, max=1.0)
     length: FloatProperty(name="Scale length", default=1.6, min=0.5, max=3.0)
@@ -59,6 +73,13 @@ class _TextureProps:
     edge: FloatProperty(name="Rim softness", default=0.12, min=0.02, max=0.6)
     vary: FloatProperty(name="Size variety", default=0.3, min=0.0, max=0.9)
     randomness: FloatProperty(name="Randomness", default=0.8, min=0.0, max=1.0)
+    base: FloatProperty(name="Base width", default=0.6, min=0.1, max=1.5)
+    thorn: FloatProperty(name="Thorn shape", default=0.4, min=0.0, max=1.0)
+    lean: FloatProperty(name="Lean", default=0.0, min=-80.0, max=80.0, description="Degrees they lean toward Direction")
+    layout: EnumProperty(name="Layout", items=_layout_items(), default="scattered")
+    row_gap: FloatProperty(name="Row spacing", default=1.0, min=0.4, max=4.0)
+    stagger: FloatProperty(name="Stagger", default=0.5, min=0.0, max=1.0)
+    rows: IntProperty(name="Number of rows", default=0, min=0, max=60, description="0 = fill the selection")
 
     def params(self):
         out = {}
@@ -86,8 +107,7 @@ class _TextureProps:
                 col.prop(self, q["name"], text=q["label"])
 
     def fill_defaults(self, ob):
-        sc = texture.default_scale(ob)
-        self.scale, self.height, self.falloff = sc, 0.25 * sc, sc
+        self.scale = texture.default_scale(ob)
         _pattern_changed(self, None)
 
 
@@ -152,8 +172,8 @@ class CRAYON_OT_texture_adjust(_TextureProps, bpy.types.Operator):
         for k in ("detail", "scale", "height", "falloff", "seed", "smooth"):
             setattr(self, k, ly.get(k, 0))
         for k, v in ly.get("params", {}).items():
-            if k in PARAM_PROPS:
-                setattr(self, k, v)
+            if k in PARAM_PROPS and v is not None:
+                setattr(self, k, int(round(v)) if self.bl_rna.properties[k].type == "INT" else v)
         return context.window_manager.invoke_props_popup(self, _event)
 
     def draw(self, context):
@@ -238,6 +258,49 @@ class CRAYON_OT_texture_bake(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class CRAYON_OT_texture_pick_start(_LayerOp, bpy.types.Operator):
+    """Go to Edit Mode with this texture showing and nothing selected: then select vertices on the spikes (or scales,
+    bumps in rows) to change one by one"""
+    bl_idname = "mesh.crayon_texture_pick_start"
+    bl_label = "Pick single ones"
+    bl_options = {"REGISTER"}
+
+    def execute(self, context):
+        return self.run(context, texture.pick_start)
+
+
+class CRAYON_OT_texture_pick(_LayerOp, bpy.types.Operator):
+    """Change the spikes (or scales, bumps in rows) under the vertices selected in Edit Mode"""
+    bl_idname = "mesh.crayon_texture_pick"
+    bl_label = "Change selected ones"
+    bl_options = {"REGISTER", "UNDO"}
+
+    action: EnumProperty(name="Action", items=[("set", "Change", "Give them the height, width and lean below"),
+                                                ("remove", "Remove", "Take them away"),
+                                                ("restore", "Restore", "Put them back as the texture sets them"),
+                                                ("clear", "Reset all", "Undo every one-by-one change on this texture")],
+                         default="set")
+    height: FloatProperty(name="Height", default=1.0, min=0.0, soft_max=3.0, description="1 = as the texture sets it")
+    size: FloatProperty(name="Width", default=1.0, min=0.1, soft_max=2.5, description="1 = as the texture sets it")
+    lean: FloatProperty(name="Lean", default=0.0, min=-80.0, max=80.0, description="Degrees, added to the texture's lean")
+
+    def draw(self, _context):
+        col = self.layout.column()
+        col.prop(self, "action")
+        if self.action == "set":
+            col.prop(self, "height")
+            col.prop(self, "size")
+            col.prop(self, "lean")
+
+    def invoke(self, context, event):
+        if self.action == "set":
+            return context.window_manager.invoke_props_popup(self, event)
+        return self.execute(context)
+
+    def execute(self, context):
+        return self.run(context, texture.pick, action=self.action, height=self.height, size=self.size, lean=self.lean)
+
+
 class CRAYON_PT_textures(bpy.types.Panel):
     bl_label = "Surface textures"
     bl_idname = "CRAYON_PT_textures"
@@ -269,6 +332,19 @@ class CRAYON_PT_textures(bpy.types.Panel):
             if kb is not None:
                 box.prop(kb, "value", text="Strength", slider=True)
             box.operator("mesh.crayon_texture_adjust", text="Adjust", icon="PREFERENCES").layer = ly["name"]
+            if texture.uses_sites(ly["pattern"], texture.full_params(ly["pattern"], ly.get("params", {}))):
+                sub = box.column(align=True)
+                sub.label(text="One by one (%d changed)" % len(ly.get("picks", [])))
+                if ob.mode != "EDIT":
+                    sub.operator("mesh.crayon_texture_pick_start", text="Pick single ones", icon="RESTRICT_SELECT_OFF").layer = ly["name"]
+                else:
+                    sub.label(text="%d vertices selected" % me.total_vert_sel)
+                    row = sub.row(align=True)
+                    for act, txt in (("set", "Change"), ("remove", "Remove"), ("restore", "Restore")):
+                        op = row.operator("mesh.crayon_texture_pick", text=txt)
+                        op.layer, op.action = ly["name"], act
+                op = sub.operator("mesh.crayon_texture_pick", text="Reset all one-by-one changes")
+                op.layer, op.action = ly["name"], "clear"
         if d["layers"]:
             lay.operator("mesh.crayon_texture_bake", text="Bake textures into the mesh")
 
@@ -279,7 +355,7 @@ def _face_menu(self, _context):
 
 
 CLASSES = (CRAYON_OT_texture_add, CRAYON_OT_texture_adjust, CRAYON_OT_texture_remove, CRAYON_OT_texture_select,
-           CRAYON_OT_texture_bake, CRAYON_PT_textures)
+           CRAYON_OT_texture_bake, CRAYON_OT_texture_pick_start, CRAYON_OT_texture_pick, CRAYON_PT_textures)
 
 
 def register():

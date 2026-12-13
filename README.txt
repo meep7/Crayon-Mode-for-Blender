@@ -1,4 +1,4 @@
-CRAYON MODE (FOR BLENDER)  -  version 3.4
+CRAYON MODE (FOR BLENDER)  -  version 3.5
 A browser page that mirrors Blender live and lets you shape your model with sliders and your own tools. Blender 2.82 or newer.
 
 INSTALL (once)
@@ -48,6 +48,22 @@ BODY COMPOSITION (v3.2) - works on any model
 Notes: tested in Blender 5.3 headless only, not in 2.82. Extreme settings can still fold a few
 triangles (arm/torso, mouth). Relief amplitudes are first guesses; edit them per group in the table.
 
+NEW IN 3.5: Spikes, rows and one-by-one changes
+ * New "Spikes" texture: sharp spikes that grow from single vertices. Settings: direction they lean toward, base (how wide the
+   foot is), thorn (how thin and curved the point is), lean (tilt in degrees), plus vary, randomness and seed. By default they come
+   in one row along the selection, so a strip of faces down a spine gives a crest. Spikes start taller than scales or bumps
+   (height 1.5 x scale) with a short edge fade so the tips are not faded away.
+ * Layouts for spikes, scales and bumps: "Scattered" (as before), "Rows across" (rings or lines across the Direction, like bands
+   around an arm) and "Rows along" (lines that follow the Direction, like a crest). Row spacing, stagger (how much every second row
+   shifts) and number of rows (0 = fill the selection) are on every layout that uses rows. Scattered bumps look the same as in 3.4.
+ * One by one: in a spikes layer, or scales or bumps in rows, each feature sits on a vertex and can be changed on its own.
+   Click "Pick single ones" (sidebar or page "Show in Edit Mode"): Blender switches to Edit Mode with that layer showing. Select
+   vertices on or near the features you want, then Change (height, width and lean for just those), Remove or Restore them.
+   "Reset all one-by-one changes" clears them. Changes follow each feature's position, so they survive changes of scale, height
+   and detail, as long as the feature is still there.
+ * Speed: spikes on a whole 13,000-face body at detail 3 take about 2 seconds, scales in rows about 6 seconds.
+Notes: tested in Blender 5.3 and 4.2 headless and on the page in a test browser, not in the real Blender window yet.
+
 NEW IN 3.4: Surface textures (first version)
  * Scales and bumps on any part of a mesh: select faces in Edit Mode, then pick a texture in the Crayon sidebar tab
    ("Surface textures"), in the Edit Mode Face menu or in the page's "Surface textures" section. Blender goes back to Object Mode
@@ -66,7 +82,7 @@ NEW IN 3.4: Surface textures (first version)
  * For tool makers: link.register_pattern(id, label, fn, params) in your tools file adds your own pattern (see texture.py,
    pattern_bumps). It is cleared and added again when you reload your tools.
 Notes: tested in Blender 5.3 and 4.2 headless and on the page in a test browser, not in the real Blender window yet.
-Scales are placed at random, so some overlap untidily; regular rows are a next step.
+Scattered scales still overlap untidily; use a row layout for tidy scales (3.5).
 
 NEW IN 3.3
  * Presets and variants: save the whole look (body sliders, group scales, body composition) under a name, kept on the mesh in the .blend.
