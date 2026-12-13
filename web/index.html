@@ -543,18 +543,20 @@ function txControls(box,v,pat,send){
     const cb=r.querySelector('input');cb.checked=v.auto;C.detail.disabled=v.auto;cb.onchange=()=>{C.detail.disabled=cb.checked;send({auto:cb.checked},true)};box.appendChild(r)}
   C.scale=txRow(box,'Scale (size)',0,1,0.001,v2lg(v.scale),x=>mm(lg2v(x)),x=>{const sc=lg2v(x);live({scale:sc,height:C.hf*sc,falloff:C.ff*sc})});
   C.hf=v.height/v.scale;C.ff=v.falloff/v.scale;
-  C.height=txRow(box,'Height (x scale)',-1,1,0.01,C.hf,x=>x.toFixed(2),x=>{C.hf=x;live({height:x*lg2v(+C.scale.value)})});
+  C.height=txRow(box,'Height (x scale)',-1,pat&&pat.height>1?4:1,0.01,C.hf,x=>x.toFixed(2),x=>{C.hf=x;live({height:x*lg2v(+C.scale.value)})});
   C.falloff=txRow(box,'Edge fade (x scale)',0,5,0.05,C.ff,x=>x.toFixed(2),x=>{C.ff=x;live({falloff:x*lg2v(+C.scale.value)})});
   C.seed=txRow(box,'Seed',0,100,1,v.seed||0,x=>x+'',x=>live({seed:x}));
   C.params={};(pat?pat.params:[]).forEach(q=>{const cur=(v.params||{})[q.name];const val=cur!==undefined&&cur!==null?cur:q.default;
     if(q.options)C.params[q.name]=txSelect(box,q.label,q.options,val,x=>live({params:{[q.name]:x}}));
-    else{C.params[q.name]=txRow(box,q.label,q.min,q.max,q.step||0.01,val,x=>(+x).toFixed(2),x=>live({params:{[q.name]:x}}));if(q.doc)C.params[q.name].title=q.doc}});
+    else{C.params[q.name]=txRow(box,q.label,q.min,q.max,q.step||0.01,val,x=>(+x).toFixed((q.step||0.01)>=1?0:2),x=>live({params:{[q.name]:x}}))}
+    if(q.doc)C.params[q.name].title=q.doc});
   return C}
 // the new-texture settings (kept on the page, sent with Add)
 let txNewV=null;
 function txNewBox(){const pid=$('txPat').value;const pat=txPats[pid];if(!pat)return;$('txDoc').textContent=pat.doc||'';
   const ds=(txState&&txState.default_scale)||0.05;const old=txNewV;
-  txNewV={pattern:pid,auto:true,detail:3,scale:old?old.scale:ds,height:old?old.height:0.25*ds,falloff:old?old.falloff:ds,seed:old?old.seed:0,params:{}};
+  const sc=old?old.scale:ds;
+  txNewV={pattern:pid,auto:true,detail:3,scale:sc,height:(pat.height||0.25)*sc,falloff:(pat.falloff===undefined?1:pat.falloff)*sc,seed:old?old.seed:0,params:{}};
   pat.params.forEach(q=>txNewV.params[q.name]=q.default);
   const box=$('txNew');box.innerHTML='';txControls(box,txNewV,pat,(o)=>{for(const k in o){if(k==='params')Object.assign(txNewV.params,o.params);else txNewV[k]=o[k]}})}
 $('txPat').onchange=txNewBox;
@@ -566,13 +568,28 @@ function txSend(name,o,heavy){const q=txPend[name]=txPend[name]||{};for(const k 
   if(heavy)q.force=$('txForce').checked;clearTimeout(txSend['t'+name]);txSend['t'+name]=setTimeout(()=>txFlush(name),heavy?0:120)}
 async function txFlush(name){if(txBusy[name]||!txPend[name])return;const p=txPend[name];delete txPend[name];txBusy[name]=true;
   try{await api('tx_set',Object.assign({name},p))}finally{txBusy[name]=false}if(txPend[name])txFlush(name)}
+// change single spikes (or scales and bumps in rows): the ones under the vertices selected in Edit Mode
+function txPickBox(d,l){const w=document.createElement('div');w.className='hint';d.appendChild(w);
+  const V={height:1,size:1,lean:0};
+  txRow(d,'One by one: height x',0,3,0.05,1,x=>x.toFixed(2),x=>V.height=x);
+  txRow(d,'One by one: width x',0.3,2.5,0.05,1,x=>x.toFixed(2),x=>V.size=x);
+  txRow(d,'One by one: lean (degrees)',-80,80,1,0,x=>x.toFixed(0),x=>V.lean=x);
+  const r=document.createElement('div');r.className='btns';const mk=(t,tip,fn)=>{const b=document.createElement('button');b.textContent=t;b.title=tip;b.onclick=fn;r.appendChild(b)};
+  mk('Show in Edit Mode','Go to Edit Mode with this texture showing and nothing selected, so you can click vertices on the ones to change',()=>api('tx_pick_start',{name:l.name}));
+  mk('Change selected','Give the ones under the selected vertices the height, width and lean above',()=>api('tx_pick',{name:l.name,action:'set',height:V.height,size:V.size,lean:V.lean}));
+  mk('Remove selected','Take away the ones under the selected vertices',()=>api('tx_pick',{name:l.name,action:'remove'}));
+  mk('Restore selected','Put the ones under the selected vertices back as the texture sets them',()=>api('tx_pick',{name:l.name,action:'restore'}));
+  mk('Reset all','Undo every one-by-one change on this texture',()=>{if(confirm('Undo every one-by-one change on "'+l.name+'"?'))api('tx_pick',{name:l.name,action:'clear'})});
+  d.appendChild(r);
+  const info=(l2,t)=>{w.textContent='One by one: in Edit Mode, select vertices on the ones to change'+(t&&t.mode==='EDIT'?' ('+(t.selected_verts||0)+' selected)':'')+'. '+(l2.picks?l2.picks+' changed so far.':'')};
+  info(l,txState);return {info}}
 function renderTexture(t){
   if(!t)return;txState=t;
   const psig=JSON.stringify(t.patterns||[]);if(psig!==txPatSig){txPatSig=psig;txPats={};(t.patterns||[]).forEach(p=>txPats[p.id]=p);const cur=$('txPat').value;fillSelect($('txPat'),(t.patterns||[]).map(p=>p.id));if(txPats[cur])$('txPat').value=cur;
     [...$('txPat').options].forEach(o=>o.textContent=txPats[o.value].label);txNewBox()}
   $('txSel').textContent=!t.target?'Pick a mesh first.':(t.mode==='EDIT'?t.selected+' faces selected in Edit Mode.':(t.selected>0?t.selected+' faces selected (from the last time in Edit Mode).':'No faces selected: select some in Edit Mode.'))+(t.verts?'  The mesh has '+t.verts+' vertices.':'');
   const L=t.layers||[];$('txBakeRow').style.display=L.length?'flex':'none';$('txEdited').textContent=t.edited?t.edited+' A new detail would rebuild the mesh from before the first texture; tick the box to allow it.':'';
-  const sig=t.target+'|'+L.map(l=>l.name+':'+l.pattern+':'+l.detail).join(',');const box=$('txList');
+  const sig=t.target+'|'+L.map(l=>l.name+':'+l.pattern+':'+l.detail+':'+(l.sites?1:0)).join(',');const box=$('txList');
   if(sig!==txSig){txSig=sig;box.innerHTML='';
     L.forEach(l=>{const d=document.createElement('div');d.className='tool';d.dataset.name=l.name;
       const hd=document.createElement('div');hd.className='row';const b=document.createElement('b');b.style.flex='1';b.textContent=l.name+'  ('+(txPats[l.pattern]?txPats[l.pattern].label:l.pattern)+')';
@@ -581,12 +598,14 @@ function renderTexture(t){
       hd.appendChild(b);hd.appendChild(se);hd.appendChild(rm);d.appendChild(hd);
       const info=document.createElement('div');info.className='hint';info.textContent=l.faces+' original faces, '+(l.verts||0)+' vertices';d.appendChild(info);
       if(l.strength!==null)d.strength=txRow(d,'Strength',-1,2,0.01,l.strength,x=>x.toFixed(2),x=>sendSlider('tx_'+l.name,x));
-      d.ctl=txControls(d,l,txPats[l.pattern],(o,heavy)=>txSend(l.name,o,heavy));box.appendChild(d)});
+      d.ctl=txControls(d,l,txPats[l.pattern],(o,heavy)=>txSend(l.name,o,heavy));
+      if(l.sites)d.pick=txPickBox(d,l);box.appendChild(d)});
     if(!L.length)box.innerHTML='<div class="hint">No textures on this mesh yet.</div>'}
   else [...box.children].forEach((d,i)=>{const l=L[i];if(!l||!d.ctl)return;const C=d.ctl;
     if(d.strength&&l.strength!==null)d.strength.sync(l.strength);C.scale.sync(v2lg(l.scale));
     if(Date.now()-(+C.height.dataset.busy||0)>800&&Date.now()-(+C.scale.dataset.busy||0)>800){C.hf=l.height/l.scale;C.height.sync(C.hf)}
     if(Date.now()-(+C.falloff.dataset.busy||0)>800&&Date.now()-(+C.scale.dataset.busy||0)>800){C.ff=l.falloff/l.scale;C.falloff.sync(C.ff)}
+    if(d.pick)d.pick.info(l,t);
     C.seed.sync(l.seed||0);for(const k in C.params){const v=(l.params||{})[k];if(v===undefined)continue;if(C.params[k].sync)C.params[k].sync(v);else if(document.activeElement!==C.params[k])C.params[k].value=v}})}
 function renderOvGroups(groups){const sig=groups.join(',');const el=$('ovBone');if(el.dataset.gsig===sig)return;el.dataset.gsig=sig;const cur=el.value;fillSelect(el,groups);if(groups.includes(cur))el.value=cur}
 async function poll(){

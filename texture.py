@@ -43,9 +43,13 @@ CHUNK = 20000
 PATTERNS = {}
 
 
-def register_pattern(id, label, fn, params=None, doc="", builtin=False):
-    """add a texture pattern; fn(ctx) returns one height per point (1 = full height)"""
-    PATTERNS[id] = {"id": id, "label": label, "fn": fn, "params": list(params or []), "doc": doc, "builtin": builtin}
+def register_pattern(id, label, fn, params=None, doc="", builtin=False, height=0.25, sites=False, falloff=1.0):
+    """add a texture pattern; fn(ctx) returns one height per point (1 = full height), or one offset vector per point
+    (n, 3) in world space, in units of the layer's height. height = the starting height as a multiple of the scale.
+    sites=True: the pattern always works from placed sites (each feature sits on a vertex and can be picked one by one).
+    falloff = the starting edge fade as a multiple of the scale."""
+    PATTERNS[id] = {"id": id, "label": label, "fn": fn, "params": list(params or []), "doc": doc, "builtin": builtin,
+                    "height": float(height), "sites": bool(sites), "falloff": float(falloff)}
 
 
 def clear_user_patterns():
@@ -89,18 +93,47 @@ _OFFS = np.array([(i, j, k) for i in (-1, 0, 1) for j in (-1, 0, 1) for k in (-1
 class Ctx:
     """what a pattern function gets: points P (n, 3) and unit normals N (n, 3) in world space, scale in metres"""
 
-    def __init__(self, P, N, scale, seed, params):
+    def __init__(self, P, N, scale, seed, params, sites=None):
         self.P, self.N, self.scale, self.seed, self.params = P, N, float(scale), int(seed), params
+        self.sites = sites                               # placed sites (rows, spikes) or None for the scattered grid
+        self._near = None
 
-    def cells(self, jitter=1.0, extra=3):
-        """the feature points around each point: one per grid cell (cell size = scale), moved randomly inside its cell.
-        returns points (n, 27, 3) and random numbers (n, 27, extra) that belong to each feature point"""
+    def cells(self, jitter=1.0, extra=3, reach=None):
+        """the feature points around each point. Scattered: one per grid cell (cell size = scale), moved randomly inside
+        its cell. With placed sites (rows, spikes): the sites within `reach` (metres; default 2 x scale).
+        returns points (n, k, 3) and random numbers (n, k, extra) that belong to each feature point"""
+        if self.sites is not None:
+            idx = self.sites.near(self.P, float(reach or 2.0 * self.scale))
+            self._near = idx
+            if not len(self.sites.pos):                  # every one removed
+                return np.full((len(self.P), 1, 3), 1e9), np.zeros((len(self.P), 1, extra))
+            ok = idx >= 0
+            j = np.where(ok, idx, 0)
+            pts = np.where(ok[..., None], self.sites.pos[j], 1e9)
+            rnd = np.where(ok[..., None], self.sites.rnd[j][..., :extra], 0.0)
+            return pts, rnd
         s = self.scale
         base = np.floor(self.P / s).astype(np.int64)
         cells = base[:, None, :] + _OFFS[None, :, :]
         r = cell_random(cells, self.seed, 3 + extra)
         pts = (cells + 0.5 + (r[..., :3] - 0.5) * float(jitter)) * s
         return pts, r[..., 3:]
+
+    def site(self, what):
+        """per feature point from the last cells() call: "size" and "height" factors (1 = as set), "lean" (degrees,
+        added to the pattern's own), "normal" (the surface normal under the site). Scattered: ones, zeros, own normal."""
+        if self.sites is None or self._near is None:
+            return None
+        ok = self._near >= 0
+        if not len(self.sites.pos):
+            sh = self._near.shape
+            return np.tile(self.N[:, None, :], (1, sh[1], 1)) if what == "normal" else (
+                np.ones(sh) if what in ("size", "height") else np.zeros(sh))
+        j = np.where(ok, self._near, 0)
+        if what == "normal":
+            return self.sites.nrm[j]
+        a = getattr(self.sites, what)[j]
+        return np.where(ok, a, 1.0 if what in ("size", "height") else 0.0)
 
     def tangent(self, direction):
         """a unit vector along the surface pointing as close to `direction` (world) as the surface allows"""
@@ -121,17 +154,291 @@ def _smoothstep(a, b, x):
     return t * t * (3.0 - 2.0 * t)
 
 
+# ------------------------------------------------------------------ placed sites: rows, and features you can pick one by one
+LAYOUTS = ("scattered", "rows_across", "rows_along")
+_LAYOUT_PARAMS = [
+    {"name": "layout", "label": "Layout", "options": list(LAYOUTS), "default": "scattered",
+     "doc": "scattered = random; rows_across = rows stacked along Direction (rings around an arm pointing that way); "
+            "rows_along = rows running along Direction (a ridge down a back)"},
+    {"name": "row_gap", "label": "Row spacing", "min": 0.4, "max": 4.0, "step": 0.05, "default": 1.0,
+     "doc": "distance between rows compared with the spacing in a row (Scale)"},
+    {"name": "stagger", "label": "Stagger", "min": 0.0, "max": 1.0, "step": 0.05, "default": 0.5,
+     "doc": "how far every other row is shifted along itself: 0 = lined up in columns, 0.5 = in the gaps"},
+    {"name": "rows", "label": "Number of rows", "min": 0, "max": 60, "step": 1, "default": 0,
+     "doc": "0 = fill the selection; 1 or more = that many rows through its middle"},
+]
+
+
+def full_params(pid, params):
+    pat = PATTERNS.get(pid)
+    full = {q["name"]: q.get("default") for q in (pat["params"] if pat else [])}
+    full.update(params or {})
+    return full
+
+
+def uses_sites(pid, params):
+    pat = PATTERNS.get(pid)
+    return bool(pat and (pat.get("sites") or (params or {}).get("layout", "scattered") not in (None, "scattered")))
+
+
+class Sites:
+    """placed feature points: pos, nrm (world), vid (index into the points they were placed on), rnd (m, 6),
+    and per-site size, height, lean from the layer's picks"""
+
+    def __init__(self, pos, nrm, vid, rnd):
+        m = len(pos)
+        self.pos, self.nrm, self.vid, self.rnd = pos, nrm, vid, rnd
+        self.size, self.height, self.lean = np.ones(m), np.ones(m), np.zeros(m)
+        self.off = np.zeros(m, dtype=bool)
+        self._grids = {}
+
+    def keep(self, mask):
+        for k in ("pos", "nrm", "vid", "rnd", "size", "height", "lean", "off"):
+            setattr(self, k, getattr(self, k)[mask])
+        self._grids = {}
+
+    def _grid(self, c):
+        g = self._grids.get(c)
+        if g is None:
+            key = np.floor(self.pos / c).astype(np.int64)
+            lo = key.min(axis=0) - 2 if len(key) else np.zeros(3, dtype=np.int64)
+            flat = _flat(key, lo)
+            order = np.argsort(flat, kind="stable")
+            uk, start, cnt = np.unique(flat[order], return_index=True, return_counts=True)
+            mc = int(cnt.max()) if len(cnt) else 1
+            table = -np.ones((len(uk), mc), dtype=np.int64)
+            for j in range(mc):
+                have = cnt > j
+                table[have, j] = order[start[have] + j]
+            g = (lo, uk, table)
+            self._grids[c] = g
+        return g
+
+    def near(self, P, reach, keep=12):
+        """indices (n, k) of the nearest sites (at most `keep`) in the 27 grid cells (size >= reach) around each point,
+        -1 = none"""
+        if not len(self.pos):
+            return -np.ones((len(P), 1), dtype=np.int64)
+        c = max(float(reach), 1e-9)
+        lo, uk, table = self._grid(c)
+        key = np.floor(P / c).astype(np.int64)
+        cols = []
+        for o in _OFFS:
+            f = _flat(key + o, lo)
+            j = np.clip(np.searchsorted(uk, f), 0, len(uk) - 1)
+            hit = uk[j] == f
+            cols.append(np.where(hit[:, None], table[j], -1))
+        idx = np.concatenate(cols, axis=1)
+        if idx.shape[1] > keep:                          # only the nearest few matter, and fewer is much faster
+            d2 = np.where(idx >= 0, ((self.pos[np.maximum(idx, 0)] - P[:, None, :]) ** 2).sum(axis=2), np.inf)
+            part = np.argpartition(d2, keep - 1, axis=1)[:, :keep]
+            idx = np.take_along_axis(idx, part, axis=1)
+        return idx
+
+    def max_cell(self, reach):
+        return self._grid(max(float(reach), 1e-9))[2].shape[1] * 27
+
+
+def _flat(key, lo):
+    k = key - lo
+    k = np.clip(k, 0, (1 << 20) - 1)
+    return k[:, 0] + (k[:, 1] << 20) + (k[:, 2] << 40)
+
+
+def _perp(d):
+    a = np.array([1.0, 0.0, 0.0]) if abs(d[0]) < 0.9 else np.array([0.0, 1.0, 0.0])
+    e1 = a - (a @ d) * d
+    e1 /= np.linalg.norm(e1)
+    return e1, np.cross(d, e1)
+
+
+def _row_slots(Q, M, ref, spacing, shift, anchor_pt, along_ref):
+    """place sites along one row: Q = the row's points (a thin band), M = normal of the row's plane.
+    returns indices into Q, about `spacing` apart along the band"""
+    n = len(Q)
+    if n == 0:
+        return []
+    if n < 3:
+        return [0]
+    c = Q.mean(axis=0)
+    e1, e2 = _perp(M)
+    if ref is not None:                                # keep the angle origin the same in every row (columns line up)
+        r = ref - (ref @ M) * M
+        if np.linalg.norm(r) > 1e-6:
+            e1 = r / np.linalg.norm(r)
+            e2 = np.cross(M, e1)
+    rel = Q - c
+    ang = np.arctan2(rel @ e2, rel @ e1)
+    sa = np.sort(ang)
+    gaps = np.diff(np.concatenate([sa, [sa[0] + 2 * np.pi]]))
+    rad = np.linalg.norm(rel - np.outer(rel @ M, M), axis=1)
+    closed = gaps.max() < 1.0 and n >= 8 and rad.min() > 0.25 * rad.max()
+    if closed:
+        order = np.argsort(ang)
+    else:
+        w, v = np.linalg.eigh(np.cov((rel - np.outer(rel @ M, M)).T))
+        L = v[:, -1]
+        if along_ref is not None and L @ along_ref < 0:
+            L = -L
+        order = np.argsort(rel @ L, kind="stable")
+    S = Q[order]
+    k = min(5, n)
+    cs = np.cumsum(np.vstack([np.zeros((1, 3)), S]), axis=0)
+    lo = np.clip(np.arange(n) - k // 2, 0, n - k)
+    Sm = (cs[lo + k] - cs[lo]) / k                     # moving average: the band's zigzag doesn't add length
+    a = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(Sm, axis=0), axis=1))])
+    if closed:
+        perim = a[-1] + np.linalg.norm(Sm[-1] - Sm[0])
+        cnt = max(1, int(round(perim / spacing)))
+        step = perim / cnt
+        targets = (shift * step + step * np.arange(cnt)) % perim
+    else:
+        span = a[-1]
+        a0 = a[int(np.argmin(np.linalg.norm(S - anchor_pt, axis=1)))]
+        lo_k = int(math.floor((0.0 - a0 - shift * spacing) / spacing)) - 1
+        hi_k = int(math.ceil((span - a0 - shift * spacing) / spacing)) + 1
+        targets = a0 + shift * spacing + spacing * np.arange(lo_k, hi_k + 1)
+        margin = min(0.25 * spacing, 0.5 * span)
+        targets = targets[(targets >= -margin) & (targets <= span + margin)]
+        if not len(targets):
+            targets = np.array([a0])
+        targets = np.clip(targets, 0.0, span)
+    j = np.clip(np.searchsorted(a, targets), 0, n - 1)
+    jm = np.clip(j - 1, 0, n - 1)
+    j = np.where(np.abs(a[jm] - targets) < np.abs(a[j] - targets), jm, j)
+    return list(order[np.unique(j)])
+
+
+def place_sites(P, N, scale, seed, params, edge, sites_pattern=False, allowed=None):
+    """where each feature goes, on the points P (normals N), world space. Each site sits on one of the points
+    (only on `allowed` ones when given: not on the selection's border, where it would fade to nothing)."""
+    p = params or {}
+    layout = p.get("layout", "scattered") or "scattered"
+    n = len(P)
+    if n == 0:
+        return Sites(np.zeros((0, 3)), np.zeros((0, 3)), np.zeros(0, dtype=np.int64), np.zeros((0, 6)))
+    allowed = np.ones(n, dtype=bool) if allowed is None else np.asarray(allowed, dtype=bool)
+    edge = max(float(edge or 0.0), 1e-6)
+    kd = kdtree.KDTree(n)
+    for i in range(n):
+        kd.insert(P[i], i)
+    kd.balance()
+    okd = kdtree.KDTree(max(1, int(allowed.sum())))
+    for i in np.where(allowed)[0]:
+        okd.insert(P[i], int(i))
+    okd.balance()
+    vids = []
+    if layout == "scattered":
+        cells = np.unique(np.floor(P / scale).astype(np.int64), axis=0)
+        r = cell_random(cells, seed, 3)
+        jit = float(p.get("randomness", 0.8))
+        pts = (cells + 0.5 + (r - 0.5) * jit) * scale
+        for q in pts:
+            _co, i, dist = okd.find(q)
+            if i is not None and dist < 0.75 * scale:
+                vids.append(i)
+        gap = scale
+    else:
+        D = np.asarray(DIRECTIONS.get(str(p.get("direction", "down")), (0, 0, -1)), dtype=np.float64)
+        C = P.mean(axis=0)
+        nbar = N.mean(axis=0)
+        rs = max(float(p.get("row_gap", 1.0)), 0.05) * scale
+        stagger = float(p.get("stagger", 0.5))
+        if layout == "rows_across":
+            M, ref, along = D, None, None              # rows lie in planes across D, stacked along D
+            if np.linalg.norm(nbar) > 1e-3:
+                ref = nbar / np.linalg.norm(nbar)
+        else:
+            X = np.cross(D, nbar)                      # rows run along D, side by side across the surface
+            if np.linalg.norm(X) < 1e-3 * max(np.linalg.norm(nbar), 1e-9) or np.linalg.norm(nbar) < 1e-6:
+                X = _perp(D)[0]
+            M = X / np.linalg.norm(X)
+            ref, along = None, D
+        t = (P - C) @ M
+        half = min(0.75 * edge, 0.45 * rs)
+        count = int(round(float(p.get("rows", 0) or 0)))
+        if count > 0:
+            offs = [((i - (count - 1) / 2.0) * rs, i) for i in range(count)]
+        else:
+            k0 = int(math.floor(t.min() / rs)) - 1
+            k1 = int(math.ceil(t.max() / rs)) + 1
+            offs = [(k * rs, k) for k in range(k0, k1 + 1)]
+        for off, k in offs:
+            band = np.where((np.abs(t - off) < half) & allowed)[0]
+            if not len(band):
+                continue
+            shift = stagger if (k % 2) else 0.0
+            for j in _row_slots(P[band], M, ref, scale, shift, C + off * M, along):
+                vids.append(int(band[j]))
+        gap = min(scale, rs)
+    vids = list(dict.fromkeys(vids))                   # unique, in order
+    keep = []                                          # two sites closer than half a spacing: keep the first
+    kd2 = kdtree.KDTree(len(vids) or 1)
+    for i, v in enumerate(vids):
+        kd2.insert(P[v], i)
+    kd2.balance()
+    dropped = set()
+    for i, v in enumerate(vids):
+        if i in dropped:
+            continue
+        keep.append(v)
+        for _co, j, _d in kd2.find_range(P[v], 0.5 * gap):
+            if j > i:
+                dropped.add(j)
+    vid = np.asarray(keep, dtype=np.int64)
+    pos = P[vid]
+    nrm = np.empty((len(vid), 3))
+    for i, v in enumerate(vid):                        # the mean normal around the site: steady at creases
+        near = [j for _co, j, _d in kd.find_range(P[v], 0.35 * scale)] or [v]
+        a = N[near].sum(axis=0)
+        nrm[i] = a / max(np.linalg.norm(a), 1e-12)
+    rnd = cell_random(np.floor(pos / (0.25 * scale)).astype(np.int64), seed, 6)
+    st = Sites(pos, nrm, vid, rnd)
+    st.gap = gap
+    return st
+
+
+def apply_picks(st, picks, drop=True):
+    """picks: [{"p": world position, "size", "height", "lean", "off"}]: change the site nearest each pick"""
+    if not picks or not len(st.pos):
+        return st
+    kd = kdtree.KDTree(len(st.pos))
+    for i, q in enumerate(st.pos):
+        kd.insert(q, i)
+    kd.balance()
+    r = 0.45 * getattr(st, "gap", 1.0)
+    for pk in picks:
+        _co, i, dist = kd.find(pk["p"])
+        if i is None or dist > r:
+            continue
+        st.size[i] = float(pk.get("size", 1.0))
+        st.height[i] = float(pk.get("height", 1.0))
+        st.lean[i] = float(pk.get("lean", 0.0))
+        st.off[i] = bool(pk.get("off", False))
+    if drop:
+        st.keep(~st.off)
+    return st
+
+
 # ------------------------------------------------------------------ built-in patterns
+def _factors(ctx, shape):
+    """per feature point: size factor, height factor (1 = as set; picks change them on placed sites)"""
+    sz, hf = ctx.site("size"), ctx.site("height")
+    return (np.ones(shape) if sz is None else sz), (np.ones(shape) if hf is None else hf)
+
+
 def pattern_bumps(ctx):
-    """round bumps scattered over the surface"""
+    """round bumps scattered over the surface (or in rows)"""
     size = float(ctx.params.get("size", 0.45))
     vary = float(ctx.params.get("vary", 0.3))
     shape = float(ctx.params.get("shape", 0.5))
-    pts, rnd = ctx.cells(jitter=float(ctx.params.get("randomness", 0.8)))
-    r = size * ctx.scale * (1.0 - vary * rnd[..., 0])
+    reach = size * ctx.scale * (1.0 + vary) * (ctx.sites.size.max() if ctx.sites is not None and len(ctx.sites.size) else 1.0)
+    pts, rnd = ctx.cells(jitter=float(ctx.params.get("randomness", 0.8)), reach=reach)
+    sz, hf = _factors(ctx, pts.shape[:2])
+    r = size * ctx.scale * (1.0 - vary * rnd[..., 0]) * sz
     d = np.linalg.norm(ctx.P[:, None, :] - pts, axis=2)
     x = np.clip(d / np.maximum(r, 1e-12), 0.0, 1.0)
-    prof = (1.0 - x * x) ** (2.0 - 1.5 * shape)            # shape 0 = soft dome, 1 = round bead
+    prof = (1.0 - x * x) ** (2.0 - 1.5 * shape) * hf      # shape 0 = soft dome, 1 = round bead
     return prof.max(axis=1)
 
 
@@ -148,12 +455,15 @@ def pattern_scales(ctx):
     edge = max(0.02, float(p.get("edge", 0.12)))
     t = ctx.tangent(DIRECTIONS.get(str(p.get("direction", "down")), (0, 0, -1)))
     b = np.cross(ctx.N, t)
-    pts, rnd = ctx.cells(jitter=float(p.get("randomness", 0.6)))
+    big = ctx.sites.size.max() if ctx.sites is not None and len(ctx.sites.size) else 1.0
+    reach = 0.8 * max(length, width) * ctx.scale * (1.0 + vary) * big
+    pts, rnd = ctx.cells(jitter=float(p.get("randomness", 0.6)), reach=reach)
+    sz, hf = _factors(ctx, pts.shape[:2])
     v = ctx.P[:, None, :] - pts
     a = np.einsum("nkj,nj->nk", v, t)                    # along the tip direction
     c = np.einsum("nkj,nj->nk", v, b)                    # across
     nn = np.einsum("nkj,nj->nk", v, ctx.N)               # off the surface
-    k = 1.0 - vary * (rnd[..., 0] - 0.5) * 2.0
+    k = (1.0 - vary * (rnd[..., 0] - 0.5) * 2.0) * sz
     Ra = 0.5 * length * ctx.scale * k
     Rc = 0.5 * width * ctx.scale * k
     a_shift = a + 0.25 * Ra                               # the scale reaches further toward its tip than its back
@@ -166,7 +476,37 @@ def pattern_scales(ctx):
     u = np.clip((np.where(covered, uw, -1.0) + 1.25) / 2.5, 0.0, 1.0)   # 0 at the attached back, 1 at the tip
     h = (1.0 - lift) + lift * u
     h = h * (1.0 - _smoothstep(1.0 - edge, 1.0, ew))       # round the rim so gaps between scales sink in
-    return np.where(covered, h, 0.0)
+    return np.where(covered, h * hf[idx, w], 0.0)
+
+
+def pattern_spikes(ctx):
+    """pointed spikes, each one on its own vertex so its tip is sharp. They can lean toward Direction."""
+    p = ctx.params
+    base = float(p.get("base", 0.6))
+    thorn = float(p.get("thorn", 0.4))
+    lean = float(p.get("lean", 0.0))
+    vary = float(p.get("vary", 0.2))
+    big = ctx.sites.size.max() if ctx.sites is not None and len(ctx.sites.size) else 1.0
+    pts, rnd = ctx.cells(jitter=float(p.get("randomness", 0.8)), reach=0.5 * base * ctx.scale * (1.0 + vary) * big)
+    sz, hf = _factors(ctx, pts.shape[:2])
+    R = 0.5 * base * ctx.scale * (1.0 - vary * (rnd[..., 0] - 0.5) * 2.0) * sz
+    tall = (1.0 - vary * (rnd[..., 1] - 0.5) * 2.0) * hf
+    d = np.linalg.norm(ctx.P[:, None, :] - pts, axis=2)
+    x = np.clip(d / np.maximum(R, 1e-12), 0.0, 1.0)
+    prof = (1.0 - x) ** (1.0 + 2.0 * thorn)                # 0 = straight cone, 1 = thin curved thorn
+    prof = prof * _smoothstep(0.0, 0.15, 1.0 - x) * tall   # soften the crease where the spike meets the skin
+    w = prof.argmax(axis=1)
+    idx = np.arange(len(w))
+    h = prof[idx, w]
+    Ns = ctx.site("normal")
+    Ns = ctx.N if Ns is None else Ns[idx, w]
+    ln = ctx.site("lean")
+    ang = np.radians(lean + (0.0 if ln is None else ln[idx, w]))
+    D = np.asarray(DIRECTIONS.get(str(p.get("direction", "down")), (0, 0, -1)), dtype=np.float64)
+    T = D[None, :] - (Ns @ D)[:, None] * Ns
+    T /= np.maximum(np.linalg.norm(T, axis=1), 1e-9)[:, None]
+    vec = np.cos(ang)[:, None] * Ns + np.sin(ang)[:, None] * T
+    return h[:, None] * vec
 
 
 _JITTER = {"name": "randomness", "label": "Randomness", "min": 0.0, "max": 1.0, "step": 0.05}
@@ -176,8 +516,10 @@ register_pattern("bumps", "Bumps", pattern_bumps, builtin=True, params=[
     {"name": "shape", "label": "Roundness", "min": 0.0, "max": 1.0, "step": 0.05, "default": 0.5,
      "doc": "0 = soft domes that melt into the skin, 1 = round beads"},
     {"name": "vary", "label": "Size variety", "min": 0.0, "max": 0.9, "step": 0.05, "default": 0.3},
-    dict(_JITTER, default=0.8)],
-    doc="Round bumps scattered over the surface, like toad skin, goosebumps or pebbled leather.")
+    dict(_JITTER, default=0.8),
+    {"name": "direction", "label": "Rows point", "options": list(DIRECTIONS), "default": "down",
+     "doc": "for rows: the direction the rows are stacked along (rows_across) or run along (rows_along)"}] + _LAYOUT_PARAMS,
+    doc="Round bumps scattered over the surface, like toad skin, goosebumps or pebbled leather, or set in rows like studs.")
 register_pattern("scales", "Scales", pattern_scales, builtin=True, params=[
     {"name": "direction", "label": "Tips point", "options": list(DIRECTIONS), "default": "down",
      "doc": "which way the free tips of the scales point, along the surface"},
@@ -188,23 +530,52 @@ register_pattern("scales", "Scales", pattern_scales, builtin=True, params=[
      "doc": "0 = flat plates, 1 = the back of each scale sits at the skin and the tip stands out"},
     {"name": "edge", "label": "Rim softness", "min": 0.02, "max": 0.6, "step": 0.02, "default": 0.12},
     {"name": "vary", "label": "Size variety", "min": 0.0, "max": 0.6, "step": 0.05, "default": 0.2},
-    dict(_JITTER, default=0.6)],
-    doc="Overlapping scales, like a reptile or fish. Each scale lifts toward its tip, which lies over the next one.")
+    dict(_JITTER, default=0.6)] + [dict(q, default=0.8) if q["name"] == "row_gap" else q for q in _LAYOUT_PARAMS],
+    doc="Overlapping scales, like a reptile or fish. Each scale lifts toward its tip, which lies over the next one. "
+        "In rows (rows_across) they sit like a snake's or a fish's.")
+register_pattern("spikes", "Spikes", pattern_spikes, builtin=True, height=1.5, sites=True, falloff=0.1, params=[
+    {"name": "direction", "label": "Direction", "options": list(DIRECTIONS), "default": "up",
+     "doc": "the way the spikes lean, and the direction the rows go"},
+    {"name": "base", "label": "Base width", "min": 0.1, "max": 1.5, "step": 0.05, "default": 0.6,
+     "doc": "width of a spike's base compared with the spacing (Scale)"},
+    {"name": "thorn", "label": "Thorn shape", "min": 0.0, "max": 1.0, "step": 0.05, "default": 0.4,
+     "doc": "0 = straight cones, 1 = thin curved thorns"},
+    {"name": "lean", "label": "Lean", "min": -80.0, "max": 80.0, "step": 1.0, "default": 0.0,
+     "doc": "degrees the spikes lean toward Direction (negative = away from it)"},
+    {"name": "vary", "label": "Size variety", "min": 0.0, "max": 0.8, "step": 0.05, "default": 0.2},
+    dict(_JITTER, default=0.8)] + [dict(q, default="rows_along") if q["name"] == "layout" else q for q in _LAYOUT_PARAMS],
+    doc="Pointed spikes, one per vertex so the tips stay sharp, in rows (a ridge down a back, rings around a tail) or "
+        "scattered. Select vertices on spikes in Edit Mode to make single ones taller, shorter, wider, lean or go.")
 
 
-def run_pattern(pid, P, N, scale, seed, params):
+def run_pattern(pid, P, N, scale, seed, params, picks=None, edge=None, allowed=None):
+    """heights (n,) or offset vectors (n, 3) for the points P; picks: [{"p": world position, size, height, lean, off}]"""
     pat = PATTERNS.get(pid)
     if pat is None:
         raise RuntimeError("unknown pattern '%s' (was it in a tools file that is gone?)" % pid)
-    full = {q["name"]: q.get("default") for q in pat["params"]}
-    full.update(params or {})
-    out = np.zeros(len(P))
-    for s in range(0, len(P), CHUNK):
-        h = pat["fn"](Ctx(P[s:s + CHUNK], N[s:s + CHUNK], scale, seed, full))
-        h = np.asarray(h, dtype=np.float64).reshape(-1)
-        if len(h) != len(P[s:s + CHUNK]):
-            raise RuntimeError("pattern '%s' gave %d heights for %d points" % (pid, len(h), len(P[s:s + CHUNK])))
-        out[s:s + CHUNK] = h
+    full = full_params(pid, params)
+    sites = None
+    chunk = CHUNK
+    if uses_sites(pid, full):
+        sites = apply_picks(place_sites(P, N, scale, seed, full, edge, pat.get("sites"), allowed), picks)
+        chunk = max(500, min(CHUNK, int(3e6 / max(1, sites.max_cell(2.0 * scale)))))
+    out = None
+    for s in range(0, len(P), chunk):
+        e = s + chunk
+        h = np.asarray(pat["fn"](Ctx(P[s:e], N[s:e], scale, seed, full, sites)), dtype=np.float64)
+        if h.ndim == 2 and h.shape == (len(P[s:e]), 3):
+            pass
+        else:
+            h = h.reshape(-1)
+            if len(h) != len(P[s:e]):
+                raise RuntimeError("pattern '%s' gave %d heights for %d points" % (pid, len(h), len(P[s:e])))
+        if out is None:
+            out = np.zeros((len(P),) + h.shape[1:])
+        elif out.ndim != h.ndim:
+            raise RuntimeError("pattern '%s' mixed heights and offsets" % pid)
+        out[s:e] = h
+    if out is None:
+        out = np.zeros(len(P))
     return np.nan_to_num(out)
 
 
@@ -411,15 +782,11 @@ def _layer_region(me, layer):
     return verts, border
 
 
-def compute_offsets(ob, layer):
-    """the layer's displacement of every vertex, in the mesh's own (local) space"""
+def _region_world(ob, layer):
+    """the layer's vertices with world positions and normals: (verts, border, Pw (all), Nw (all), R, T, Rinv)"""
     me = ob.data
     B = basis_co(me)
-    n = len(B)
     verts, border = _layer_region(me, layer)
-    off = np.zeros((n, 3))
-    if len(verts) == 0:
-        return off, 0
     R, T = _world(ob)
     Pw = B @ R.T + T
     try:
@@ -429,8 +796,55 @@ def compute_offsets(ob, layer):
     Nl = vertex_normals(B, me)
     Nw = Nl @ Rinv                                       # normals go by the inverse transpose
     Nw /= np.maximum(np.linalg.norm(Nw, axis=1), 1e-12)[:, None]
+    return verts, border, Pw, Nw, R, T, Rinv
+
+
+def _layer_edge(ob, layer):
+    faces = np.where(((face_ints(ob.data, MASK) >> int(layer["bit"])) & 1).astype(bool))[0]
+    return edge_length(ob, faces)
+
+
+def _picks_world(ob, layer):
+    R, T = _world(ob)
+    out = []
+    for pk in layer.get("picks", []):
+        q = dict(pk)
+        q["p"] = np.asarray(pk["co"], dtype=np.float64) @ R.T + T
+        out.append(q)
+    return out
+
+
+def layer_sites(ob, layer, drop=False):
+    """the layer's placed sites (world), with its picks applied; vid = mesh vertex index. None if it has none."""
+    verts, _border, Pw, Nw, R, T, Rinv = _region_world(ob, layer)
+    pid = layer["pattern"]
+    pat = PATTERNS.get(pid)
+    if pat is None:
+        raise RuntimeError("unknown pattern '%s'" % pid)
+    full = full_params(pid, layer.get("params", {}))
+    if not uses_sites(pid, full):
+        return None
+    st = place_sites(Pw[verts], Nw[verts], max(float(layer["scale"]), 1e-6), int(layer.get("seed", 0)), full,
+                     _layer_edge(ob, layer), pat.get("sites"), allowed=~np.isin(verts, _border))
+    apply_picks(st, _picks_world(ob, layer), drop=drop)
+    st.vid = verts[st.vid]
+    return st
+
+
+def compute_offsets(ob, layer):
+    """the layer's displacement of every vertex, in the mesh's own (local) space"""
+    me = ob.data
+    n = len(me.vertices)
+    off = np.zeros((n, 3))
+    verts, border, Pw, Nw, R, T, Rinv = _region_world(ob, layer)
+    if len(verts) == 0:
+        return off, 0
     scale = max(float(layer["scale"]), 1e-6)
-    h = run_pattern(layer["pattern"], Pw[verts], Nw[verts], scale, int(layer.get("seed", 0)), layer.get("params", {}))
+    pid, prm = layer["pattern"], layer.get("params", {})
+    picks = _picks_world(ob, layer)
+    edge = _layer_edge(ob, layer) if uses_sites(pid, full_params(pid, prm)) else None
+    h = run_pattern(pid, Pw[verts], Nw[verts], scale, int(layer.get("seed", 0)), prm, picks=picks, edge=edge,
+                    allowed=~np.isin(verts, border))
     fall = float(layer.get("falloff", 0.0))
     if len(border):
         kd = kdtree.KDTree(len(border))
@@ -441,7 +855,10 @@ def compute_offsets(ob, layer):
         fade = _smoothstep(0.0, fall, dist) if fall > 0 else (dist > 1e-9).astype(np.float64)
     else:
         fade = np.ones(len(verts))
-    dw = (float(layer["height"]) * h * fade)[:, None] * Nw[verts]
+    if h.ndim == 2:
+        dw = (float(layer["height"]) * fade)[:, None] * h
+    else:
+        dw = (float(layer["height"]) * h * fade)[:, None] * Nw[verts]
     off[verts] = dw @ Rinv.T
     return off, len(verts)
 
@@ -649,8 +1066,8 @@ def add_layer(ob, p):
         d.update(base=base.name, sig=None, dirty="")
     used = {ly["bit"] for ly in d["layers"]}
     layer = {"name": name, "pattern": pid, "detail": detail, "scale": scale,
-             "height": float(p["height"]) if p.get("height") is not None else 0.25 * scale,
-             "falloff": float(p["falloff"]) if p.get("falloff") is not None else scale,
+             "height": float(p["height"]) if p.get("height") is not None else PATTERNS[pid].get("height", 0.25) * scale,
+             "falloff": float(p["falloff"]) if p.get("falloff") is not None else PATTERNS[pid].get("falloff", 1.0) * scale,
              "seed": int(p.get("seed", 0)), "smooth": float(p.get("smooth", 0.0)), "params": params,
              "bit": min(set(range(MAX_LAYERS)) - used), "faces": [int(x) for x in src_ids]}
     nv0 = len(me.vertices)
@@ -825,6 +1242,112 @@ def select_layer(ob, p):
     return "selected the %d faces of '%s' (Tab into Edit Mode to see them)" % (int(m.sum()), ly["name"])
 
 
+def _selected_verts(ob):
+    me = ob.data
+    if ob.mode == "EDIT":
+        ob.update_from_editmode()
+    s = np.zeros(len(me.vertices), dtype=bool)
+    me.vertices.foreach_get("select", s)
+    return np.where(s)[0]
+
+
+PICK_ACTIONS = ("set", "remove", "restore", "clear")
+
+
+def pick(ob, p):
+    """change single features (spikes, or scales and bumps in rows) of a layer: the ones under the selected vertices.
+    p: name, action set|remove|restore|clear, and for set any of size, height (factors, 1 = as set), lean (degrees,
+    added to the layer's), verts (vertex indices; default: the vertices selected in Edit Mode)"""
+    action = str(p.get("action", "set"))
+    if action not in PICK_ACTIONS:
+        raise RuntimeError("action must be one of " + ", ".join(PICK_ACTIONS))
+    was_edit = ob.mode == "EDIT"
+    sel = np.asarray(p["verts"], dtype=np.int64) if p.get("verts") is not None else _selected_verts(ob)
+    weights._need_object_mode(ob)
+    d = get_data(ob)
+    _i, ly = find_layer(d, str(p.get("name")))
+    me = ob.data
+    picks = ly.setdefault("picks", [])
+    if action == "clear":
+        n_changed = len(picks)
+        ly["picks"] = []
+    else:
+        st = layer_sites(ob, ly, drop=False)
+        if st is None:
+            raise RuntimeError("'%s' has no single features to pick: use Spikes, or a Layout with rows" % ly["name"])
+        if len(sel) and (sel.min() < 0 or sel.max() >= len(me.vertices)):
+            raise RuntimeError("vertex index out of range")
+        if len(sel) == 0 or len(st.pos) == 0:
+            raise RuntimeError("no vertices selected: in Edit Mode, select vertices on the ones to change")
+        R, T = _world(ob)
+        B = basis_co(me)
+        Pw = B[sel] @ R.T + T
+        kd = kdtree.KDTree(len(st.pos))
+        for i, q in enumerate(st.pos):
+            kd.insert(q, i)
+        kd.balance()
+        reach = 0.6 * st.gap
+        hit = sorted({kd.find(q)[1] for q in Pw if kd.find(q)[2] <= reach})
+        if not hit:
+            raise RuntimeError("the selected vertices are not on any of '%s' (select vertices on or next to them)" % ly["name"])
+        wp = [np.asarray(pk["co"], dtype=np.float64) @ R.T + T for pk in picks]
+        for i in hit:
+            found = None
+            for j, q in enumerate(wp):
+                if np.linalg.norm(q - st.pos[i]) <= 0.45 * st.gap:
+                    found = j
+                    break
+            if action == "restore":
+                if found is not None:
+                    picks.pop(found)
+                    wp.pop(found)
+                continue
+            if found is None:
+                picks.append({"co": [float(x) for x in B[st.vid[i]]], "size": 1.0, "height": 1.0, "lean": 0.0, "off": False})
+                wp.append(st.pos[i])
+                found = len(picks) - 1
+            pk = picks[found]
+            if action == "remove":
+                pk["off"] = True
+            else:
+                for k in ("size", "height", "lean"):
+                    if p.get(k) is not None:
+                        pk[k] = float(p[k])
+                pk["off"] = False
+        n_changed = len(hit)
+    _undo(p, "texture picks")
+    update_keys(ob, d, only=ly["name"])
+    _store(ob, d)
+    if was_edit and p.get("back_to_edit", True):
+        try:
+            bpy.ops.object.mode_set(mode="EDIT")
+        except Exception:
+            pass
+    what = {"set": "changed", "remove": "removed", "restore": "restored", "clear": "reset all"}[action]
+    return "%s %d of '%s'" % (what, n_changed, ly["name"])
+
+
+def pick_start(ob, p):
+    """show the layer in Edit Mode (its shape key active) with nothing selected, ready to pick single features"""
+    weights._need_object_mode(ob)
+    d = get_data(ob)
+    _i, ly = find_layer(d, str(p.get("name")))
+    me = ob.data
+    kbs = me.shape_keys.key_blocks if me.shape_keys else None
+    if kbs is not None and kbs.get(TX_PREFIX + ly["name"]) is not None:
+        ob.active_shape_key_index = list(kbs).index(kbs[TX_PREFIX + ly["name"]])
+        ob.show_only_shape_key = False
+    for coll in (me.vertices, me.edges, me.polygons):
+        coll.foreach_set("select", np.zeros(len(coll), dtype=bool))
+    me.update()
+    try:
+        bpy.ops.object.mode_set(mode="EDIT")
+        bpy.ops.mesh.select_mode(type="VERT")
+    except Exception:
+        pass
+    return "Edit Mode with '%s' showing: select vertices on the ones to change, then use the single-feature buttons" % ly["name"]
+
+
 def _len(v):
     v = float(v)
     return "%.1f mm" % (v * 1000) if abs(v) < 0.1 else "%.2f cm" % (v * 100) if abs(v) < 1 else "%.3f m" % v
@@ -841,18 +1364,24 @@ def summary(ob):
     me = ob.data
     if ob.mode == "EDIT":
         sel = int(getattr(me, "total_face_sel", 0))
+        vsel = int(getattr(me, "total_vert_sel", 0))
     else:
         s = np.zeros(len(me.polygons), dtype=bool)
         me.polygons.foreach_get("select", s)
         sel = int(s.sum())
+        s = np.zeros(len(me.vertices), dtype=bool)
+        me.vertices.foreach_get("select", s)
+        vsel = int(s.sum())
     layers = []
     for ly in d["layers"]:
         kb = me.shape_keys.key_blocks.get(TX_PREFIX + ly["name"]) if me.shape_keys else None
         x = {k: ly.get(k) for k in ("name", "pattern", "detail", "scale", "height", "falloff", "seed", "smooth", "params", "verts")}
+        x["picks"] = len(ly.get("picks", []))
+        x["sites"] = uses_sites(ly["pattern"], full_params(ly["pattern"], ly.get("params", {})))
         x["faces"] = len(ly["faces"])
         x["strength"] = float(kb.value) if kb is not None else None
         layers.append(x)
-    return {"target": ob.name, "layers": layers, "selected": sel, "mode": ob.mode, "verts": len(me.vertices),
+    return {"target": ob.name, "layers": layers, "selected": sel, "selected_verts": vsel, "mode": ob.mode, "verts": len(me.vertices),
             "default_scale": default_scale(ob), "edited": edited_since(ob, d) if d["layers"] else "", "base": d.get("base", "")}
 
 
@@ -869,7 +1398,8 @@ def refresh():
 
 
 def patterns_info():
-    return [{"id": v["id"], "label": v["label"], "doc": v["doc"], "params": v["params"]} for v in PATTERNS.values()]
+    return [{"id": v["id"], "label": v["label"], "doc": v["doc"], "params": v["params"], "height": v.get("height", 0.25),
+             "falloff": v.get("falloff", 1.0), "sites": v.get("sites", False)} for v in PATTERNS.values()]
 
 
 PATTERN_HOOK[0] = register_pattern
@@ -896,5 +1426,14 @@ def op_select(p):
     return select_layer(_need_mesh(), p)
 
 
-OPS.update({"tx_add": op_add, "tx_set": op_set, "tx_remove": op_remove, "tx_bake": op_bake, "tx_select": op_select})
+def op_pick(p):
+    return pick(_need_mesh(), p)
+
+
+def op_pick_start(p):
+    return pick_start(_need_mesh(), p)
+
+
+OPS.update({"tx_add": op_add, "tx_set": op_set, "tx_remove": op_remove, "tx_bake": op_bake, "tx_select": op_select,
+            "tx_pick": op_pick, "tx_pick_start": op_pick_start})
 assert TX_PREFIX in OWN_PREFIXES
