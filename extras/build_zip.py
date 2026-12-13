@@ -7,7 +7,7 @@ import sys
 import zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SKIP_DIRS = {".git", ".github", "__pycache__", "dist", ".venv", "venv", ".idea", ".vscode"}
+SKIP_DIRS = {".git", ".github", "__pycache__", "dist", "tests", ".venv", "venv", ".idea", ".vscode"}
 SKIP_EXT = (".pyc", ".pyo", ".blend1", ".zip")
 NAME = "Crayon Mode (For Blender).zip"
 

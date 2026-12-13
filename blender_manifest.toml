@@ -1,0 +1,21 @@
+schema_version = "1.0.0"
+
+id = "crayon_mode"
+version = "3.6.1"
+name = "Crayon Mode (For Blender)"
+tagline = "Browser page that mirrors Blender and runs your own tools"
+maintainer = "Dom"
+type = "add-on"
+website = "https://github.com/meep7/Crayon-Mode-for-Blender"
+tags = ["Development", "Modeling", "Rigging"]
+
+blender_version_min = "4.2.0"
+
+license = ["SPDX:GPL-3.0-or-later"]
+
+[permissions]
+network = "Serves the Crayon Mode page on this computer only (127.0.0.1)"
+files = "Loads your own tools from your tools folder"
+
+[build]
+paths_exclude_pattern = ["__pycache__/", "/.git/", "/.github/", "/dist/", "/tests/", "*.zip", "*.pyc"]
