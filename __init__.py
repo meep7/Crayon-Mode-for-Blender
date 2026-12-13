@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Crayon Mode (For Blender)",
     "author": "Dom + Claude",
-    "version": (3, 7, 0),
+    "version": (3, 7, 1),
     "blender": (2, 80, 0),
     "location": "3D Viewport > Sidebar (N) > Crayon",
     "description": "Browser page that mirrors Blender and runs your own tools (body sliders for the Deosin)",
@@ -156,12 +156,14 @@ def _autostart():
 @persistent
 def _on_load_pre(_dummy):
     # Opening a file keeps the server and its page (same address, same tab): only the mesh is let go. Press Load again in the page.
+    core.log("opening a file: the mesh is let go (the page stays connected)", "file")
     core.unload()
 
 
 @persistent
 def _on_load(_dummy):
     core.weights_changed()
+    core.log("opened %s: select a mesh and press Load" % (bpy.path.basename(bpy.data.filepath) or "a new file"), "file")
     if running() is None:
         bpy.app.timers.register(_autostart, first_interval=1.0)
 

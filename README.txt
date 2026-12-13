@@ -1,4 +1,4 @@
-CRAYON MODE (FOR BLENDER)  -  version 3.7
+CRAYON MODE (FOR BLENDER)  -  version 3.7.1
 A browser page that mirrors Blender live and lets you shape your model with sliders and your own tools. Blender 2.82 or newer.
 
 INSTALL (once)
@@ -51,6 +51,14 @@ BODY COMPOSITION (v3.2) - works on any model
 5. "Apply to mesh" bakes the result (only works if no other shape keys exist).
 Notes: tested in Blender 5.3 headless only, not in 2.82. Extreme settings can still fold a few
 triangles (arm/torso, mouth). Relief amplitudes are first guesses; edit them per group in the table.
+
+NEW IN 3.7.1: Terminal
+ * A Terminal panel at the bottom of the page shows what Crayon Mode and the page report: errors with the file and line (red), steps
+   that kept Blender busy and for how long (yellow), page problems and connection trouble (orange), loads and file opens (blue),
+   command results (green). Copy all copies it for a bug report. The count next to it is the number of problems.
+ * One broken panel no longer makes the whole page say "Blender is not answering": the panel is named in the status line and the
+   Terminal. "Not answering" now says why: no reply for 8 s (Blender busy) or no connection (stopped, closed, or a new address).
+ * Fixed: with no mesh loaded the page said "Blender is not answering" (the body composition panel failed on empty data).
 
 NEW IN 3.7: Load when you're ready
  * Crayon Mode starts with no mesh. Select a mesh in Blender and press Load at the top of the page (the Deosin is used if no mesh is

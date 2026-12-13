@@ -131,6 +131,11 @@ table.meas td.d{color:#8d94a5;text-align:right;width:56px}
 <h3>Your tools</h3>
 <div class="btns"><button id="bReload">Reload tools</button></div>
 <div id="tools"></div>
+<details id="termBox" open><summary><b>Terminal</b> <span class="hint">problems: <span id="termCount">0</span></span></summary>
+<div class="hint">What Crayon Mode and this page report: errors (red), slow steps that keep Blender busy (yellow), page problems and connection (orange), loads and files (blue), command results (green).</div>
+<div id="term" style="font:11px/1.35 Consolas,monospace;background:#0f1117;color:#c1c7d6;height:200px;overflow:auto;padding:6px;border-radius:6px;white-space:pre-wrap"></div>
+<div class="btns"><button onclick="$('term').innerHTML='';$('termCount').textContent='0'">Clear</button><button onclick="navigator.clipboard.writeText($('term').innerText);log('Terminal copied')">Copy all</button></div>
+</details>
 <div id="log" style="position:sticky;top:0;z-index:5;background:#1b1d26;color:#ffd479;padding:2px 6px;min-height:0"></div>
 </div>
 <script>
@@ -625,13 +630,56 @@ function renderRig(d){
   if(sig!==rigSig){rigSig=sig;box.innerHTML='';d.roles.forEach(role=>{const row=document.createElement('div');row.className='row';const l=document.createElement('span');l.style.flex='1';l.textContent=role;
     const sel=document.createElement('select');sel.id='rig_'+role;fillSelect(sel,d.bones,['','(not set)']);sel.onchange=()=>api('rig_map',{role,bone:sel.value});row.appendChild(l);row.appendChild(sel);box.appendChild(row)})}
   d.roles.forEach(role=>{const sel=$('rig_'+role);if(sel&&document.activeElement!==sel)sel.value=d.map[role]||''})}
+// ---------------- Terminal: what Blender and this page report (errors, slow steps, loads, connection)
+const termEl=$('term');let termSeen=0,termOnceSet=new Set(),downSince=0,lastOk=0,pageBad=new Set();
+const TERM_COL={error:'#ff6b6b',slow:'#ffd43b',page:'#ff922b',file:'#74c0fc',ok:'#8ce99a',info:'#c1c7d6',conn:'#ff922b'};
+function termAdd(kind,text,clock){
+  const d=document.createElement('div');const t=clock||new Date().toTimeString().slice(0,8);
+  d.textContent=t+'  '+kind.padEnd(5)+' '+text;d.style.color=TERM_COL[kind]||'#c1c7d6';
+  const atEnd=termEl.scrollTop+termEl.clientHeight>=termEl.scrollHeight-4;termEl.appendChild(d);
+  while(termEl.childNodes.length>600)termEl.removeChild(termEl.firstChild);
+  if(atEnd)termEl.scrollTop=termEl.scrollHeight;
+  if(kind==='error'||kind==='page'||kind==='conn'){$('termCount').textContent=String(+($('termCount').textContent||0)+1)}}
+function termOnce(kind,text){if(termOnceSet.has(text))return;termOnceSet.add(text);termAdd(kind,text)}
+function whereOf(e){const m=String(e&&e.stack||'').split('\n')[1]||'';const k=m.match(/:(\d+):(\d+)\)?$/);return k?' (page line '+k[1]+')':''}
+async function termFetch(upTo){
+  if(upTo<=termSeen)return;
+  try{const r=await fetch('/api/log?since='+termSeen+'&t='+TOKEN,{headers:H});const j=await r.json();
+    (j.lines||[]).forEach(l=>{termAdd(l[2],l[3],l[1])});termSeen=j.last||upTo}catch(e){}}
+window.addEventListener('error',e=>termOnce('page',(e.message||'error')+(e.lineno?' (page line '+e.lineno+')':'')));
+window.addEventListener('unhandledrejection',e=>termOnce('page','unhandled: '+(e.reason&&e.reason.message||e.reason)));
 async function poll(){
+  const t0=performance.now();let s=null,r=null;
   try{
-    const r=await fetch('/api/state?t='+TOKEN,{headers:H});const s=await r.json();
-    $('dot').className=s.status==='ok'?'ok':(s.loaded===false?'idle':'');$('stat').textContent=s.status==='ok'?('Connected: '+(s.target||'')):s.status;
-    bones=s.bones;bbox=s.bbox;renderSliders(s.sliders,s.groups,s.pivots);renderTools(s.tools);if(s.extra&&s.extra.pose)renderPose(s.extra.pose,s.overlay_bone,s.overlay,s.extra.weights);renderOvGroups(s.groups);if(s.extra){renderComp(s.extra.comp,s.groups);renderPresets(s.extra.presets);renderMeasure(s.extra.measure);renderPoselib(s.extra.poselib);renderSym(s.extra.symmetry,s.groups);renderTexture(s.extra.texture);renderRig(s.extra.rigmap)}
+    const ac=new AbortController();const to=setTimeout(()=>ac.abort(),8000);
+    r=await fetch('/api/state?t='+TOKEN,{headers:H,signal:ac.signal});clearTimeout(to);s=await r.json();
+  }catch(e){
+    const now=Date.now();if(!downSince){downSince=now;
+      const why=e.name==='AbortError'?'no reply for 8 s: Blender is busy (a long step on its main thread) or stopped responding':
+        'cannot reach Blender: Crayon Mode is stopped, Blender is closed, or it restarted on another port (open the page again from Blender: Sidebar > Crayon > Open the page)';
+      termAdd('conn',why)}
+    $('dot').className='';$('stat').textContent='Blender is not answering ('+Math.round((now-downSince)/1000)+' s): see Terminal';
+    setTimeout(poll,1000);return}
+  const dt=(performance.now()-t0)/1000;
+  if(downSince){termAdd('conn','Blender answered again after '+((Date.now()-downSince)/1000).toFixed(1)+' s');downSince=0}
+  else if(dt>1.5)termOnce('slow','Blender took '+dt.toFixed(1)+' s to answer (busy main thread; the Terminal lines from Blender say what it was doing)');
+  if(r.status===403){$('dot').className='';$('stat').textContent='This page is from an older start of Crayon Mode: open it again from Blender';
+    termOnce('conn','Blender refused this page (403): Crayon Mode was restarted with a new address. Open the page again from Blender: Sidebar > Crayon > Open the page');
+    setTimeout(poll,2000);return}
+  const bad=[];
+  const R=(name,f)=>{try{f()}catch(e){bad.push(name);if(!pageBad.has(name)){pageBad.add(name);termAdd('page','the '+name+' panel failed: '+e.message+whereOf(e))}}};
+  bones=s.bones||[];bbox=s.bbox||[-1,-1,-1,1,1,1];const x=s.extra||{};
+  R('body shape',()=>renderSliders(s.sliders||[],s.groups||[],s.pivots||{}));R('tools',()=>renderTools(s.tools||[]));
+  if(x.pose)R('pose tester',()=>renderPose(x.pose,s.overlay_bone,s.overlay,x.weights));R('overlay groups',()=>renderOvGroups(s.groups||[]));
+  if(s.extra){R('body composition',()=>renderComp(x.comp,s.groups||[]));R('presets',()=>renderPresets(x.presets));R('tape measure',()=>renderMeasure(x.measure));
+    R('my poses',()=>renderPoselib(x.poselib));R('symmetry',()=>renderSym(x.symmetry,s.groups||[]));R('textures',()=>renderTexture(x.texture));R('rig bones',()=>renderRig(x.rigmap))}
+  pageBad.forEach(n=>{if(!bad.includes(n))pageBad.delete(n)});
+  $('dot').className=s.status==='ok'?'ok':(s.loaded===false?'idle':'');
+  $('stat').textContent=(s.status==='ok'?('Connected: '+(s.target||'')):s.status)+(bad.length?'  (page problem in: '+bad.join(', ')+'; see Terminal)':'');
+  termFetch(s.log_id||0);
+  try{
     if(s.version!==lastVersion){const first=lastVersion<0;lastVersion=s.version;const have=lastMesh&&lastMesh.topo!=null?'&topo='+lastMesh.topo:'';const mr=await fetch('/api/mesh?t='+TOKEN+have,{headers:H});setMesh(await mr.arrayBuffer(),mr.headers.get('X-Topo'),mr.headers.get('X-Same-Topo')==='1');if(first)fit();draw()}
-  }catch(e){$('dot').className='';$('stat').textContent='Blender is not answering'}
+  }catch(e){termOnce('page','the mirror could not show the mesh: '+e.message+whereOf(e))}
   setTimeout(poll,animFast?50:250)}
 poll();draw();
 </script></body></html>
