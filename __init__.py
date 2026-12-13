@@ -28,6 +28,7 @@ from . import symmetry  # noqa: F401  (symmetry overlay and mirror weights)
 from . import poselib  # noqa: F401  (my poses and baking to actions)
 from . import preview  # noqa: F401  (picture view: the mirror drawn as a PNG)
 from . import texture  # noqa: F401  (surface textures: scales, bumps and your own patterns on selected faces)
+from . import shapereduce  # noqa: F401  (Shape Reduce: fewer vertices in one part, keeping its shape)
 from . import texture_ui  # (the same textures from Blender's sidebar and Edit Mode's Face menu)
 
 
