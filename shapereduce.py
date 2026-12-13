@@ -493,8 +493,11 @@ EXTRA_OVERLAYS["shape_reduce"] = {"build": _heat, "label": lambda: "shape reduce
 
 # ------------------------------------------------------------------ in the page: a tool card
 def _regions():
-    ob = core.body()
     names = ["Selected faces"]
+    try:
+        ob = core.body()
+    except AttributeError:          # while Blender enables the add-on, bpy.data is off limits ('_RestrictData'): groups come later
+        ob = None
     if ob is not None:
         names += [g.name for g in ob.vertex_groups]
     return names
@@ -513,8 +516,8 @@ def _run(p):
 
 
 def _card():
-    return [
-        {"name": "region", "type": "choice", "label": "Part", "options": _regions(), "default": "Selected faces"},
+    return [   # (the part list starts with only "Selected faces"; _refresh_card adds the mesh's groups once Blender is running)
+        {"name": "region", "type": "choice", "label": "Part", "options": ["Selected faces"], "default": "Selected faces"},
         {"name": "analyse", "type": "button", "label": "Analyse"},
         {"name": "similarity", "type": "float", "label": "Similarity %", "min": 80.0, "max": 100.0, "step": 0.1, "default": 99.0, "live": True},
         {"name": "bend", "type": "button", "label": "Best trade"},
