@@ -1,9 +1,12 @@
-CRAYON MODE (FOR BLENDER)  -  version 3.6
+CRAYON MODE (FOR BLENDER)  -  version 3.6.1
 A browser page that mirrors Blender live and lets you shape your model with sliders and your own tools. Blender 2.82 or newer.
 
 INSTALL (once)
  0. To make the zip from the repo: python extras/build_zip.py  (writes dist/Crayon Mode (For Blender).zip).
- 1. Blender > Edit > Preferences > Add-ons > Install... > pick "Crayon Mode (For Blender).zip" > tick "Development: Crayon Mode (For Blender)".
+ 1. Blender 4.2 or newer (tested on 5.3): drag the zip into Blender, or Edit > Preferences > Get Extensions > the v menu (top right) > Install from Disk...
+    It installs as an extension and is enabled straight away (it shows as "Crayon Mode (For Blender)" under Add-ons).
+    Blender 2.82 - 4.1: Edit > Preferences > Add-ons > Install... > pick the zip > tick "Development: Crayon Mode (For Blender)".
+    (Moving from an older install on 4.2+: remove the old "Crayon Mode" in Add-ons first, so there aren't two copies.)
  2. In the add-on's preferences set "My tools folder" (suggested: C:\Users\<you>\CrayonMode\tools). Leave autostart on.
     Blender now starts Crayon Mode by itself and opens the page. Sidebar (N) > Crayon tab: Start / Stop / Open page / Open tools folder.
 UPDATE: install the new zip over it, restart Blender.
