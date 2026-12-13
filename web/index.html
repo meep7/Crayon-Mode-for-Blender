@@ -50,9 +50,10 @@ table.meas td.d{color:#8d94a5;text-align:right;width:56px}
 <div id="side">
 <div><span id="dot"></span><span id="stat">connecting...</span></div>
 <h3>Body shape</h3>
-<div class="hint">Sliders sit on top of your current mesh (shape keys named dz_*). 0 = your mesh as it is. These need the Deosin rig bone names; Group scale and Body composition work on any model.</div>
+<div class="hint">Sliders sit on top of your current mesh (shape keys named dz_*). 0 = your mesh as it is. They work on any humanoid rig whose bones Crayon Mode can match to body parts (Deosin, Mixamo, Rigify, Blender metarig, Unreal, Unity/VRM names); set any it misses under Rig bones.</div>
 <div class="btns"><button class="primary" id="bCreate">Create sliders from current mesh</button><button id="bReset">Reset</button><button id="bBake">Apply to mesh</button></div>
 <div id="sliders"></div>
+<details id="rigBox"><summary>Rig bones: <span id="rigInfo">no rig</span></summary><div class="hint">Which bone of your rig is each body part. Used by the body sliders, the Deosin starter and the test poses. Your choices are saved in the rig.</div><div id="rigList"></div></details>
 <h3>Group scale</h3>
 <div class="hint">Scale any vertex group (uses its weights as the falloff). 1.00 = unchanged.</div>
 <div class="row"><select id="gsSel" style="flex:1"></select><select id="gsPiv"><option value="centre">pivot: centre</option><option value="bone">pivot: bone head</option><option value="base">pivot: bottom</option><option value="top">pivot: top</option></select></div>
@@ -239,11 +240,15 @@ function drawGizmo(V){
   pr.forEach(p=>{const px=cx+p.sx*L,py=cy-p.sy*L;x.strokeStyle=p.col;x.lineWidth=2;x.beginPath();x.moveTo(cx,cy);x.lineTo(px,py);x.stroke();
     x.fillStyle=p.col;x.beginPath();x.arc(px,py,8,0,7);x.fill();x.fillStyle='#10131a';x.fillText(p.n,px,py+0.5)})}
 function edgesOf(I,nt){const es=new Set(),ed=[];for(let t=0;t<nt;t++)for(let k=0;k<3;k++){const a=I[t*3+k],b=I[t*3+(k+1)%3];const key=a<b?a*65536*4+b:b*65536*4+a;if(!es.has(key)){es.add(key);ed.push(a,b)}}return new Uint32Array(ed)}
-function setMesh(buf){
-  const dv=new DataView(buf);const n=dv.getUint32(0,true),nt=dv.getUint32(4,true);
-  const P=new Float32Array(buf,8,n*3),N=new Float32Array(buf,8+n*12,n*3),I=new Uint32Array(buf,8+n*24,nt*3),Hh=new Float32Array(buf,8+n*24+nt*12,n);
-  if(!mesh||mesh.n!==n||mesh.nt!==nt){
-    mesh={n,nt,pb:gl.createBuffer(),nb:gl.createBuffer(),hb:gl.createBuffer(),ib:gl.createBuffer(),eb:gl.createBuffer()};
+// /api/mesh sends the triangles only when the topology changed (topo version); otherwise a light payload [n,0]+P+N+heat that reuses the last triangles
+function setMesh(buf,topo,same){
+  const dv=new DataView(buf);const n=dv.getUint32(0,true);let nt=dv.getUint32(4,true);
+  const P=new Float32Array(buf,8,n*3),N=new Float32Array(buf,8+n*12,n*3);let I,Hh;
+  if(same&&lastMesh&&lastMesh.n===n){I=lastMesh.I;nt=lastMesh.nt;Hh=new Float32Array(buf,8+n*24,n)}
+  else{I=new Uint32Array(buf,8+n*24,nt*3);Hh=new Float32Array(buf,8+n*24+nt*12,n)}
+  if(!mesh||mesh.n!==n||mesh.nt!==nt||(!same&&mesh.topo!==topo)){
+    if(!mesh||mesh.n!==n||mesh.nt!==nt)mesh={n,nt,pb:gl.createBuffer(),nb:gl.createBuffer(),hb:gl.createBuffer(),ib:gl.createBuffer(),eb:gl.createBuffer()};
+    mesh.topo=topo;
     gl.getExtension('OES_element_index_uint');
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,mesh.ib);gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,I,gl.STATIC_DRAW);
     const ed=edgesOf(I,nt);mesh.ne=ed.length;gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,mesh.eb);gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,ed,gl.STATIC_DRAW);
@@ -251,7 +256,7 @@ function setMesh(buf){
   gl.bindBuffer(gl.ARRAY_BUFFER,mesh.pb);gl.bufferData(gl.ARRAY_BUFFER,P,gl.DYNAMIC_DRAW);
   gl.bindBuffer(gl.ARRAY_BUFFER,mesh.nb);gl.bufferData(gl.ARRAY_BUFFER,N,gl.DYNAMIC_DRAW);
   gl.bindBuffer(gl.ARRAY_BUFFER,mesh.hb);gl.bufferData(gl.ARRAY_BUFFER,Hh,gl.DYNAMIC_DRAW);
-  lastMesh={n,nt,P,N,I,bbox:bbox.slice()};
+  lastMesh={n,nt,P,N,I,topo,bbox:bbox.slice()};
 }
 // ---------------- snapshot (compare before / after)
 function takeSnap(){if(!lastMesh){log('nothing to snapshot yet');return}
@@ -455,7 +460,9 @@ function renderComp(c,groups){
       d.appendChild(row);bb.appendChild(d)});
     const note=document.createElement('div');note.className='hint';note.textContent='After changing sizes or styles press Rebuild bones relief.';bb.appendChild(note)}
 }
-let cmPend={};function sendCm(o){Object.assign(cmPend,o);if(o.group){cmPend={group:o.group,mult:o.mult}}if(sendCm.t)return;sendCm.t=setTimeout(async()=>{sendCm.t=null;const q=cmPend;cmPend={};await api('cm_set',q)},60)}
+// Fat / Muscle / Relief and each group's strength are kept apart, so a quick move of one never drops a pending move of another
+let cmPend={vals:{},groups:{}};function sendCm(o){if(o.group)cmPend.groups[o.group]=o.mult;else Object.assign(cmPend.vals,o);if(sendCm.t)return;
+  sendCm.t=setTimeout(async()=>{sendCm.t=null;const q=cmPend;cmPend={vals:{},groups:{}};if(Object.keys(q.vals).length)await api('cm_set',q.vals);for(const g in q.groups)await api('cm_set',{group:g,mult:q.groups[g]})},60)}
 $('tgtSel').onchange=()=>api('set_target',{name:$('tgtSel').value}).then(()=>{lastVersion=-1;sliderSig='';gsSig='';cmSig='';poseSig=''});
 $('bStarter').onclick=()=>{const n=$('stSel').value;if(n)api('cm_starter',{name:n})};
 $('bTemplate').onclick=()=>api('cm_template');$('bCmBuild').onclick=()=>api('cm_build');
@@ -608,12 +615,20 @@ function renderTexture(t){
     if(d.pick)d.pick.info(l,t);
     C.seed.sync(l.seed||0);for(const k in C.params){const v=(l.params||{})[k];if(v===undefined)continue;if(C.params[k].sync)C.params[k].sync(v);else if(document.activeElement!==C.params[k])C.params[k].value=v}})}
 function renderOvGroups(groups){const sig=groups.join(',');const el=$('ovBone');if(el.dataset.gsig===sig)return;el.dataset.gsig=sig;const cur=el.value;fillSelect(el,groups);if(groups.includes(cur))el.value=cur}
+let rigSig='';
+function renderRig(d){
+  const info=$('rigInfo'),box=$('rigList');if(!d||!d.rig){info.textContent='no rig';box.innerHTML='';rigSig='';return}
+  info.textContent=d.rig+' ('+d.profile+')'+(d.missing.length?', missing: '+d.missing.join(', '):', all found');
+  const sig=d.rig+'|'+d.bones.join(',');
+  if(sig!==rigSig){rigSig=sig;box.innerHTML='';d.roles.forEach(role=>{const row=document.createElement('div');row.className='row';const l=document.createElement('span');l.style.flex='1';l.textContent=role;
+    const sel=document.createElement('select');sel.id='rig_'+role;fillSelect(sel,d.bones,['','(not set)']);sel.onchange=()=>api('rig_map',{role,bone:sel.value});row.appendChild(l);row.appendChild(sel);box.appendChild(row)})}
+  d.roles.forEach(role=>{const sel=$('rig_'+role);if(sel&&document.activeElement!==sel)sel.value=d.map[role]||''})}
 async function poll(){
   try{
     const r=await fetch('/api/state?t='+TOKEN,{headers:H});const s=await r.json();
     $('dot').className=s.status==='ok'?'ok':'';$('stat').textContent=s.status==='ok'?'Connected to Blender':s.status;
-    bones=s.bones;bbox=s.bbox;renderSliders(s.sliders,s.groups,s.pivots);renderTools(s.tools);if(s.extra&&s.extra.pose)renderPose(s.extra.pose,s.overlay_bone,s.overlay,s.extra.weights);renderOvGroups(s.groups);if(s.extra){renderComp(s.extra.comp,s.groups);renderPresets(s.extra.presets);renderMeasure(s.extra.measure);renderPoselib(s.extra.poselib);renderSym(s.extra.symmetry,s.groups);renderTexture(s.extra.texture)}
-    if(s.version!==lastVersion){const first=lastVersion<0;lastVersion=s.version;const mr=await fetch('/api/mesh?t='+TOKEN,{headers:H});setMesh(await mr.arrayBuffer());if(first)fit();draw()}
+    bones=s.bones;bbox=s.bbox;renderSliders(s.sliders,s.groups,s.pivots);renderTools(s.tools);if(s.extra&&s.extra.pose)renderPose(s.extra.pose,s.overlay_bone,s.overlay,s.extra.weights);renderOvGroups(s.groups);if(s.extra){renderComp(s.extra.comp,s.groups);renderPresets(s.extra.presets);renderMeasure(s.extra.measure);renderPoselib(s.extra.poselib);renderSym(s.extra.symmetry,s.groups);renderTexture(s.extra.texture);renderRig(s.extra.rigmap)}
+    if(s.version!==lastVersion){const first=lastVersion<0;lastVersion=s.version;const have=lastMesh&&lastMesh.topo!=null?'&topo='+lastMesh.topo:'';const mr=await fetch('/api/mesh?t='+TOKEN+have,{headers:H});setMesh(await mr.arrayBuffer(),mr.headers.get('X-Topo'),mr.headers.get('X-Same-Topo')==='1');if(first)fit();draw()}
   }catch(e){$('dot').className='';$('stat').textContent='Blender is not answering'}
   setTimeout(poll,animFast?50:250)}
 poll();draw();

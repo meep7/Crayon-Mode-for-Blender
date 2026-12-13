@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Crayon Mode (For Blender)",
     "author": "Dom + Claude",
-    "version": (3, 5, 0),
+    "version": (3, 6, 0),
     "blender": (2, 80, 0),
     "location": "3D Viewport > Sidebar (N) > Crayon",
     "description": "Browser page that mirrors Blender and runs your own tools (body sliders for the Deosin)",
@@ -15,6 +15,7 @@ import bpy
 from bpy.app.handlers import persistent
 
 from . import core
+from . import rigmap  # noqa: F401  (matches any humanoid rig's bones to body parts)
 from . import sliders  # noqa: F401  (registers the slider commands)
 from . import groupscale  # noqa: F401  (registers the group-scale commands)
 from . import weights  # noqa: F401  (weight heatmap and fixes)
@@ -66,8 +67,7 @@ class LinkPrefs(bpy.types.AddonPreferences):
 
 
 def running():
-    lk = bpy.app.driver_namespace.get(core.NS_KEY)
-    return lk if (lk is not None and lk.running) else None
+    return core.current()
 
 
 def start_link(open_browser=True):
@@ -103,9 +103,7 @@ class LINK_OT_stop(bpy.types.Operator):
     bl_label = "Stop the link"
 
     def execute(self, context):
-        lk = bpy.app.driver_namespace.get(core.NS_KEY)
-        if lk is not None:
-            lk.stop()
+        core.stop()
         return {"FINISHED"}
 
 
@@ -155,10 +153,16 @@ def _autostart():
 
 
 @persistent
+def _on_load_pre(_dummy):
+    # Blender empties driver_namespace when a file loads, so stop the old server first (it would keep its port forever)
+    core.TARGET["name"] = None
+    core.stop()
+
+
+@persistent
 def _on_load(_dummy):
-    # the pump timer is persistent, but a loaded file may drop our server state; restart if it died
-    lk = bpy.app.driver_namespace.get(core.NS_KEY)
-    if lk is None or not lk.running:
+    core.weights_changed()
+    if running() is None:
         bpy.app.timers.register(_autostart, first_interval=1.0)
 
 
@@ -168,15 +172,19 @@ def register():
     texture_ui.register()
     if _on_load not in bpy.app.handlers.load_post:
         bpy.app.handlers.load_post.append(_on_load)
+    if _on_load_pre not in bpy.app.handlers.load_pre:
+        bpy.app.handlers.load_pre.append(_on_load_pre)
+    if core.on_depsgraph not in bpy.app.handlers.depsgraph_update_post:
+        bpy.app.handlers.depsgraph_update_post.append(core.on_depsgraph)
     bpy.app.timers.register(_autostart, first_interval=1.0)
 
 
 def unregister():
-    lk = bpy.app.driver_namespace.get(core.NS_KEY)
-    if lk is not None:
-        lk.stop()
-    if _on_load in bpy.app.handlers.load_post:
-        bpy.app.handlers.load_post.remove(_on_load)
+    core.stop()
+    for lst, fn in ((bpy.app.handlers.load_post, _on_load), (bpy.app.handlers.load_pre, _on_load_pre),
+                    (bpy.app.handlers.depsgraph_update_post, core.on_depsgraph)):
+        if fn in lst:
+            lst.remove(fn)
     texture_ui.unregister()
     for c in reversed(CLASSES):
         try:
