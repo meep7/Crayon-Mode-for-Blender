@@ -35,11 +35,15 @@ def browse():
                 pg.click(step[2])
             if step[0] == "js":
                 pg.evaluate(step[2])
+            if step[0] == "canvas":                 # a plain left click in the middle of the mirror
+                box = pg.query_selector("canvas").bounding_box()
+                pg.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] * 0.45)
             out["status"].append((step[0], pg.inner_text("#stat"), pg.get_attribute("#dot", "class")))
         out["term"] = pg.inner_text("#term")
         out["count"] = pg.inner_text("#termCount")
         b.close()
 out["plan"] = [("look", 2.0), ("click", 0.5, "#loadBtn"), ("look", 12.0), ("look", 4.0)] if BIG else [("look", 2.0), ("click", 0.5, "#loadBtn"), ("look", 3.0), ("js", 0.2, "api('set',{name:'nope',value:1})"), ("look", 1.5),
+               ("click", 0.3, "#dmPlace"), ("canvas", 0.5), ("look", 2.5),
                ("click", 0.5, "#unloadBtn"), ("look", 2.0)]
 th = threading.Thread(target=browse); th.start()
 while th.is_alive():
@@ -54,6 +58,8 @@ fails = [s for s in out["status"] if "not answering" in s[1] or "page problem" i
 fails += [e for e in out["errors"] if e.startswith("pageerror")]
 if not BIG and "set failed: no such slider" not in out.get("term", ""):
     fails.append("the Terminal did not show the failed command")
+if not BIG and "detail map: added point 1" not in out.get("term", ""):
+    fails.append("clicking the mirror in Place points mode did not add a detail point")
 print("FAILS", len(fails))
 for f in fails: print("  ", f)
 sys.exit(1 if fails else 0)

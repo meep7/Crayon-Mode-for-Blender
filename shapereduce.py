@@ -87,7 +87,7 @@ def _plane_q(a, b, c):
     return np.outer(p, p) * (area2 * 0.5), area2
 
 
-def _simplify(co, tris, locked, border_edges):
+def _simplify(co, tris, locked, border_edges, mfac=None):
     """co: (n,3) positions; tris: list of [a,b,c] (region triangles, mesh vertex indices); locked: set of vertices that never move;
     border_edges: set of open-border edges (a<b). Returns the merges [(keep, gone, position)] and checkpoints [(merges, faces left)]."""
     co = co.copy()
@@ -97,6 +97,8 @@ def _simplify(co, tris, locked, border_edges):
     alive = [True] * len(T)
     for ti, (a, b, c) in enumerate(T):
         q, _ = _plane_q(co[a], co[b], co[c])
+        if q is not None and mfac is not None:          # detail map: moving the surface here costs (1 / allowed movement)^2 more
+            q = q / float(np.mean(mfac[[a, b, c]])) ** 2
         for v in (a, b, c):
             vt.setdefault(v, set()).add(ti)
             if q is not None:
@@ -114,6 +116,8 @@ def _simplify(co, tris, locked, border_edges):
         side /= ln
         p = np.append(side, -side.dot(co[a]))
         w = BOUNDARY_W * float(np.sum((co[b] - co[a]) ** 2))
+        if mfac is not None:
+            w /= float((mfac[a] + mfac[b]) * 0.5) ** 2
         for v in (a, b):
             Q[v] = Q.get(v, 0) + np.outer(p, p) * w
     for v in vt:
@@ -242,23 +246,29 @@ def _replay_positions(co, tris, merges, k):
     return co, out
 
 
-def _deviation(co0, tris0, co1, tris1, verts0):
-    """worst and average distance between the original part and the reduced one (both ways)"""
+def _deviation(co0, tris0, co1, tris1, verts0, mfac=None):
+    """worst and average distance between the original part and the reduced one (both ways). With a detail map (mfac = allowed
+    movement per vertex, as a multiple of the margin) each distance is divided by the allowed movement where it is measured.
+    Returns (worst, average, plain worst)."""
     used1 = sorted({v for t in tris1 for v in t})
     b0 = BVHTree.FromPolygons([tuple(p) for p in co0], [tuple(t) for t in tris0])
     b1 = BVHTree.FromPolygons([tuple(p) for p in co1], [tuple(t) for t in tris1])
-    d = []
+    d, m = [], []
     for v in verts0:                                    # original points to the reduced surface
         hit = b1.find_nearest(co0[v])
         d.append(hit[3] if hit[0] is not None else 0.0)
+        m.append(mfac[v] if mfac is not None else 1.0)
     for t in tris0:                                     # original triangle centres too (catches bumps between points)
         hit = b1.find_nearest(co0[list(t)].mean(axis=0))
         d.append(hit[3] if hit[0] is not None else 0.0)
+        m.append(float(np.mean(mfac[list(t)])) if mfac is not None else 1.0)
     for v in used1:                                     # reduced points back to the original surface
         hit = b0.find_nearest(co1[v])
         d.append(hit[3] if hit[0] is not None else 0.0)
+        m.append(float(np.mean(mfac[list(tris0[hit[2]])])) if (mfac is not None and hit[0] is not None) else 1.0)
     d = np.array(d)
-    return float(d.max()), float(d.mean())
+    w = d / np.array(m)
+    return float(w.max()), float(w.mean()), float(d.max())
 
 
 # ------------------------------------------------------------------ commands
@@ -305,7 +315,7 @@ def _summary():
     for target in (0.99, 0.98, 0.95, 0.90):
         i = _pick_index(target)
         parts.append("%d%%: %d faces" % (round(target * 100), rows[i][1]))
-    txt = "%s: %d faces. %s." % (S["region"], f0, ", ".join(parts))
+    txt = "%s: %d faces%s. %s." % (S["region"], f0, " (similarity weighted by the detail map)" if S.get("detail") else "", ", ".join(parts))
     if bend is not None:
         txt += " Best trade (where it bends): %.1f%% similar at %d faces." % (rows[bend][2] * 100, rows[bend][1])
     return txt
@@ -377,21 +387,29 @@ def op_analyse(p):
         if np.dot(d1, d2) < np.cos(np.radians(CORNER_DEG)) * np.linalg.norm(d1) * np.linalg.norm(d2):
             locked.add(v)
     bm.free()
-    merges, checks = _simplify(co, tris, locked, set(border_edges))
+    mfac = None
+    used_detail = False
+    if p.get("use_detail", True):
+        from . import detailmap
+        dvals = detailmap.read(ob)
+        if dvals is not None:
+            mfac = detailmap.factor(dvals, float(p.get("detail_strength", 1.0)))
+            used_detail = True
+    merges, checks = _simplify(co, tris, locked, set(border_edges), mfac)
     verts0 = sorted(in_region)
     curve = []
     for k, nf in checks:
         if k == 0:
-            curve.append((0, nf, 1.0, 0.0, 0.0))
+            curve.append((0, nf, 1.0, 0.0, 0.0, 1.0))
             continue
         co1, tris1 = _replay_positions(co, tris, merges, k)
-        worst, avg = _deviation(co, tris, co1, tris1, verts0)
-        curve.append((k, nf, 1.0 - worst / diag, worst / diag, avg / diag))
+        worst, avg, plain = _deviation(co, tris, co1, tris1, verts0, mfac)
+        curve.append((k, nf, 1.0 - worst / diag, worst / diag, avg / diag, 1.0 - plain / diag))
     orig = me.copy()
     orig.use_fake_user = False
     S.clear()
     S.update({"ob": ob.name, "orig": orig, "faces": faces, "merges": merges, "curve": curve, "diag": diag, "region": region,
-              "picked": 0, "locked": len(locked), "co0": co, "tris0": tris})
+              "picked": 0, "locked": len(locked), "co0": co, "tris0": tris, "detail": used_detail})
     S["bend"] = _bend()
     return _summary()
 
@@ -429,10 +447,13 @@ def op_pick(p):
         i = S["bend"]
     else:
         i = _pick_index(float(p.get("similarity", 0.99)))
-    k, nf, sim, worst, avg = S["curve"][i]
+    k, nf, sim, worst, avg, plain = S["curve"][i]
     _replay_mesh(ob, k)
     S["picked"] = i
     OVERLAY["mode"] = "shape_reduce"
+    if S.get("detail"):
+        return ("preview: %d of %d faces (%.0f%% fewer), %.2f%% similar weighted by the detail map (plain: %.2f%%; worst %.2f%% of what "
+                "each area may move). Apply to keep it." % (nf, S["curve"][0][1], 100.0 * (1 - nf / max(S["curve"][0][1], 1)), sim * 100, plain * 100, worst * 100))
     return "preview: %d of %d faces (%.0f%% fewer), %.2f%% similar (worst %.2f%%, average %.3f%% of the part's size). Apply to keep it." % (
         nf, S["curve"][0][1], 100.0 * (1 - nf / max(S["curve"][0][1], 1)), sim * 100, worst * 100, avg * 100)
 
@@ -509,7 +530,8 @@ def _run(p):
     if p.get("apply"):
         return op_apply()
     if p.get("analyse") or not S:
-        return op_analyse({"region": p.get("region")}) + " Drag Similarity to preview."
+        return op_analyse({"region": p.get("region"), "use_detail": p.get("use_detail", True),
+                           "detail_strength": p.get("detail_strength", 1.0)}) + " Drag Similarity to preview."
     if p.get("bend"):
         return op_pick({"bend": True})
     return op_pick({"similarity": float(p.get("similarity", 99)) / 100.0})
@@ -518,6 +540,8 @@ def _run(p):
 def _card():
     return [   # (the part list starts with only "Selected faces"; _refresh_card adds the mesh's groups once Blender is running)
         {"name": "region", "type": "choice", "label": "Part", "options": ["Selected faces"], "default": "Selected faces"},
+        {"name": "use_detail", "type": "bool", "label": "Use detail map", "default": True},
+        {"name": "detail_strength", "type": "float", "label": "How much the map counts", "min": 0.0, "max": 1.0, "step": 0.05, "default": 1.0},
         {"name": "analyse", "type": "button", "label": "Analyse"},
         {"name": "similarity", "type": "float", "label": "Similarity %", "min": 80.0, "max": 100.0, "step": 0.1, "default": 99.0, "live": True},
         {"name": "bend", "type": "button", "label": "Best trade"},
