@@ -87,7 +87,7 @@ def _plane_q(a, b, c):
     return np.outer(p, p) * (area2 * 0.5), area2
 
 
-def _simplify(co, tris, locked, border_edges, mfac=None):
+def _simplify(co, tris, locked, border_edges, mfac=None, mp=None, ax=0):
     """co: (n,3) positions; tris: list of [a,b,c] (region triangles, mesh vertex indices); locked: set of vertices that never move;
     border_edges: set of open-border edges (a<b). Returns the merges [(keep, gone, position)] and checkpoints [(merges, faces left)]."""
     co = co.copy()
@@ -187,18 +187,14 @@ def _simplify(co, tris, locked, border_edges, mfac=None):
                     return False             # the triangle would flip or fold
         return True
 
-    while heap and faces_left > floor:
-        cost, (u, v), st, x = heapq.heappop(heap)
-        if stamp.get((u, v)) != st or u not in vt or v not in vt:
-            continue
-        if not ok(u, v, x):
-            continue
-        keep, gone = (v, u) if (u in on_border and v not in on_border) else (u, v)
-        for t in vt[u] & vt[v]:
+    fl = [faces_left]
+
+    def merge(keep, gone, x):
+        for t in vt[keep] & vt[gone]:
             alive[t] = False
-            faces_left -= 1
+            fl[0] -= 1
             for w in T[t]:
-                if w not in (u, v):
+                if w not in (keep, gone):
                     vt[w].discard(t)
         for t in vt[gone] - vt[keep]:
             T[t][T[t].index(gone)] = keep
@@ -215,13 +211,70 @@ def _simplify(co, tris, locked, border_edges, mfac=None):
                     border_edges.discard(e)
                     if other != keep:
                         border_edges.add((min(other, keep), max(other, keep)))
-        merges.append((keep, gone, x.copy()))
-        nb = {w for t in vt[keep] for w in T[t]} - {keep}
-        for w in nb:
-            push(keep, w)
-        while targets and faces_left <= targets[0]:
+        merges.append((keep, gone, np.array(x, dtype=float).copy()))
+
+    def roles(u, v):
+        return (v, u) if (u in on_border and v not in on_border) else (u, v)
+
+    def on_mid(x):
+        x = np.array(x, dtype=float).copy()
+        x[ax] = 0.0
+        return x
+
+    def flip(x):
+        x = np.array(x, dtype=float).copy()
+        x[ax] *= -1.0
+        return x
+
+    while heap and fl[0] > floor:
+        cost, (u, v), st, x = heapq.heappop(heap)
+        if stamp.get((u, v)) != st or u not in vt or v not in vt:
+            continue
+        if mp is None:                                          # plain
+            if not ok(u, v, x):
+                continue
+            keep, gone = roles(u, v)
+            merge(keep, gone, x)
+            touched = [keep]
+        else:                                                   # symmetric: the same merge on the mirrored pair, the middle stays put
+            mu, mv = mp[u], mp[v]
+            if (mu == u and mv == v) or mu == v:                # along the middle, or straight across it: one merge, onto the middle
+                x = on_mid(x)
+                if not ok(u, v, x):
+                    continue
+                keep, gone = roles(u, v)
+                merge(keep, gone, x)
+                mp[keep] = keep
+                mp.pop(gone, None)
+                touched = [keep]
+            else:
+                if mu == u or mv == v:                          # one end on the middle: keep that end, on the middle
+                    keep, gone = (u, v) if mu == u else (v, u)
+                    x = on_mid(x)
+                    k2, g2, x2 = keep, mp[gone], x
+                else:
+                    keep, gone = roles(u, v)
+                    k2, g2, x2 = mp[keep], mp[gone], flip(x)
+                if k2 in locked or g2 in locked or g2 not in vt or k2 not in vt or not (vt[k2] & vt[g2]):
+                    continue
+                if not ok(keep, gone, x) or not ok(k2, g2, x2):
+                    continue
+                merge(keep, gone, x)
+                if g2 not in vt or k2 not in vt or not (vt[k2] & vt[g2]):
+                    touched = [keep]                            # (cannot happen for a symmetric mesh; keeps going if it does)
+                else:
+                    merge(k2, g2, x2)
+                    touched = [keep, k2]
+                mp.pop(gone, None)
+                mp.pop(g2, None)
+        for a in touched:
+            nb = {w for t in vt.get(a, ()) for w in T[t]} - {a}
+            for w in nb:
+                push(a, w)
+        while targets and fl[0] <= targets[0]:
             targets.pop(0)
-            checks.append((len(merges), faces_left))
+            checks.append((len(merges), fl[0]))
+    faces_left = fl[0]
     if checks[-1][0] != len(merges):
         checks.append((len(merges), faces_left))
     return merges, checks
@@ -395,7 +448,27 @@ def op_analyse(p):
         if dvals is not None:
             mfac = detailmap.factor(dvals, float(p.get("detail_strength", 1.0)))
             used_detail = True
-    merges, checks = _simplify(co, tris, locked, set(border_edges), mfac)
+    mp, sym_note = None, ""
+    co_s = co                                                   # what the simplifier works on (middle points snapped in symmetric mode)
+    if p.get("symmetric", True):
+        from . import symmetry, symrepair
+        ax = symmetry.pick_axis(co)
+        mate, middle, _d = symrepair.pairs(co, ax, 0.002 * diag)
+        reg = sorted(in_region)
+        bad = [v for v in reg if mate[v] < 0 or (mate[v] != v and mate[v] not in in_region) or (mate[v] in locked) != (v in locked)]
+        if bad:
+            sym_note = " (not symmetric: %d points have no mirror partner in the part, so left and right are reduced separately; Symmetry > Check / Rebuild fixes that)" % len(bad)
+            core.log("Shape Reduce: %d points of %s have no mirror partner: reducing without the symmetric mode" % (len(bad), region), "slow")
+        else:
+            mp = {v: int(mate[v]) for v in reg}
+            co_s = co.copy()
+            for v in reg:                                       # middle points exactly on the middle, so every merge there stays on it
+                if mate[v] == v:
+                    co_s[v, ax] = 0.0
+            sym_note = " (symmetric: left and right reduced together)"
+    else:
+        ax = 0
+    merges, checks = _simplify(co_s, tris, locked, set(border_edges), mfac, mp, ax)
     verts0 = sorted(in_region)
     curve = []
     for k, nf in checks:
@@ -409,9 +482,9 @@ def op_analyse(p):
     orig.use_fake_user = False
     S.clear()
     S.update({"ob": ob.name, "orig": orig, "faces": faces, "merges": merges, "curve": curve, "diag": diag, "region": region,
-              "picked": 0, "locked": len(locked), "co0": co, "tris0": tris, "detail": used_detail})
+              "picked": 0, "locked": len(locked), "co0": co, "tris0": tris, "detail": used_detail, "sym_note": sym_note})
     S["bend"] = _bend()
-    return _summary()
+    return _summary() + sym_note
 
 
 def _bend():
@@ -530,7 +603,7 @@ def _run(p):
     if p.get("apply"):
         return op_apply()
     if p.get("analyse") or not S:
-        return op_analyse({"region": p.get("region"), "use_detail": p.get("use_detail", True),
+        return op_analyse({"region": p.get("region"), "use_detail": p.get("use_detail", True), "symmetric": p.get("symmetric", True),
                            "detail_strength": p.get("detail_strength", 1.0)}) + " Drag Similarity to preview."
     if p.get("bend"):
         return op_pick({"bend": True})
@@ -540,6 +613,7 @@ def _run(p):
 def _card():
     return [   # (the part list starts with only "Selected faces"; _refresh_card adds the mesh's groups once Blender is running)
         {"name": "region", "type": "choice", "label": "Part", "options": ["Selected faces"], "default": "Selected faces"},
+        {"name": "symmetric", "type": "bool", "label": "Keep left and right matched", "default": True},
         {"name": "use_detail", "type": "bool", "label": "Use detail map", "default": True},
         {"name": "detail_strength", "type": "float", "label": "How much the map counts", "min": 0.0, "max": 1.0, "step": 0.05, "default": 1.0},
         {"name": "analyse", "type": "button", "label": "Analyse"},

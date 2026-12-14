@@ -117,6 +117,11 @@ table.meas td.d{color:#8d94a5;text-align:right;width:56px}
 <div class="row"><label style="flex:0 0 170px">Tolerance in mm (0 = auto)</label><input id="symTol" class="txt" type="number" min="0" step="0.5" value="0"></div>
 <div class="btns"><button id="bSymLR">Copy left to right</button><button id="bSymRL">Copy right to left</button></div>
 <div class="hint" id="symStats"></div>
+<b>Check and repair the shape</b>
+<div class="hint">Check pairs every point with its mirror and lists what doesn't match. Snap moves paired points so the sides match. Rebuild replaces one side with a mirror of the other (shape, topology and weights). Snap and Rebuild need no shape keys; Ctrl+Z in Blender undoes them.</div>
+<div class="btns"><button id="bSymCheck">Check</button><button id="bSymAvg" title="Each pair meets half-way">Snap: average</button><button id="bSymSnapLR">Snap: left to right</button><button id="bSymSnapRL">Snap: right to left</button></div>
+<div class="btns"><button id="bSymRebR" title="Keep the left side; the right becomes its mirror">Rebuild right from left</button><button id="bSymRebL" title="Keep the right side; the left becomes its mirror">Rebuild left from right</button></div>
+<div class="hint" id="symRep"></div>
 </details>
 <h3>Surface textures</h3>
 <div class="hint">Scales, bumps and more on the faces you pick: select faces in Blender's Edit Mode, then press Add. Detail adds vertices only there; Scale is the size of one scale or bump.</div>
@@ -545,6 +550,13 @@ function mirrorW(to){const g=$('symGroup').value;
   if(!confirm('Copy '+(g?'"'+g+'"':'all')+' weights onto the '+to+' side? Ctrl+Z in Blender undoes it.'))return;
   api('sym_mirror_weights',{to,group:g,tol:+$('symTol').value||0})}
 $('bSymLR').onclick=()=>mirrorW('right');$('bSymRL').onclick=()=>mirrorW('left');
+const symTolV=()=>+$('symTol').value||0;
+$('bSymCheck').onclick=()=>api('sym_check',{tol:symTolV()});
+$('bSymAvg').onclick=()=>api('sym_snap',{mode:'average',tol:symTolV()});
+$('bSymSnapLR').onclick=()=>api('sym_snap',{mode:'left_to_right',tol:symTolV()});
+$('bSymSnapRL').onclick=()=>api('sym_snap',{mode:'right_to_left',tol:symTolV()});
+$('bSymRebR').onclick=()=>{if(confirm('Replace the RIGHT side with a mirror of the left? Ctrl+Z in Blender undoes it.'))api('sym_rebuild',{keep:'left',tol:symTolV()})};
+$('bSymRebL').onclick=()=>{if(confirm('Replace the LEFT side with a mirror of the right? Ctrl+Z in Blender undoes it.'))api('sym_rebuild',{keep:'right',tol:symTolV()})};
 // ---------------- surface textures
 let txSig='',txPatSig='',txPats={},txState=null;
 const SC_MIN=0.0005,SC_MAX=0.5;   // scale slider: 0.5 mm to 50 cm, on a log scale
@@ -734,7 +746,7 @@ async function poll(){
   R('body shape',()=>renderSliders(s.sliders||[],s.groups||[],s.pivots||{}));R('tools',()=>renderTools(s.tools||[]));
   if(x.pose)R('pose tester',()=>renderPose(x.pose,s.overlay_bone,s.overlay,x.weights));R('overlay groups',()=>renderOvGroups(s.groups||[]));
   if(s.extra){R('body composition',()=>renderComp(x.comp,s.groups||[]));R('presets',()=>renderPresets(x.presets));R('tape measure',()=>renderMeasure(x.measure));
-    R('my poses',()=>renderPoselib(x.poselib));R('symmetry',()=>renderSym(x.symmetry,s.groups||[]));R('textures',()=>renderTexture(x.texture));R('rig bones',()=>renderRig(x.rigmap));R('detail map',()=>renderDetail(x.detail))}
+    R('my poses',()=>renderPoselib(x.poselib));R('symmetry',()=>renderSym(x.symmetry,s.groups||[]));R('textures',()=>renderTexture(x.texture));R('rig bones',()=>renderRig(x.rigmap));R('detail map',()=>renderDetail(x.detail));R('symmetry repair',()=>{const r=x.symrepair;$('symRep').textContent=r&&r.text?('Last check: '+r.text):''})}
   pageBad.forEach(n=>{if(!bad.includes(n))pageBad.delete(n)});
   $('dot').className=s.status==='ok'?'ok':(s.loaded===false?'idle':'');
   $('stat').textContent=(s.status==='ok'?('Connected: '+(s.target||'')):s.status)+(bad.length?'  (page problem in: '+bad.join(', ')+'; see Terminal)':'');
