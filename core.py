@@ -23,7 +23,7 @@ except ImportError:                                  # (Python older than 3.7)
     class ThreadingHTTPServer(ThreadingMixIn, HTTPServer):
         daemon_threads = True
 
-VERSION = "crayon_v3_7"
+VERSION = "crayon_v3_8"
 HOST = "127.0.0.1"
 PORT = 8765
 BODY_NAME = "Deosin_Body"

@@ -1,4 +1,4 @@
-CRAYON MODE (FOR BLENDER)  -  version 3.7.1
+CRAYON MODE (FOR BLENDER)  -  version 3.8
 A browser page that mirrors Blender live and lets you shape your model with sliders and your own tools. Blender 2.82 or newer.
 
 INSTALL (once)
@@ -51,6 +51,16 @@ BODY COMPOSITION (v3.2) - works on any model
 5. "Apply to mesh" bakes the result (only works if no other shape keys exist).
 Notes: tested in Blender 5.3 headless only, not in 2.82. Extreme settings can still fold a few
 triangles (arm/torso, mouth). Relief amplitudes are first guesses; edit them per group in the table.
+
+NEW IN 3.8: Detail map
+ * A Detail map panel: mark which areas deserve the most detail (red) and the least (blue). Press "Place points" and click the mirror
+   (or put Blender's 3D cursor on the surface and press "Add at 3D cursor"). Each point has Detail %, Radius and Hardness; detail fades
+   from the centre to the edge, measured along the surface (a point on the hand doesn't reach the thigh it hangs next to).
+ * Where circles overlap: Overlapping adds them up (between two eyes is the most detailed); Non-overlapping uses only the closest point.
+   Base level sets everything outside the points. "Mirror new points" adds a linked twin on the other side.
+ * Paint touch-up: Weight Paint on crayon_detail_paint (0.5 = no change, 1 = more, 0 = less). The result is the crayon_detail group.
+ * Shape Reduce: "Use detail map" (on) and "How much the map counts". Detail 1 allows 4x less movement, 0 allows 4x more, 0.5 normal.
+   "99% similar" then means no point moved more than 1% x what its area allows; the preview also shows the plain similarity.
 
 NEW IN 3.7.1: Terminal
  * A Terminal panel at the bottom of the page shows what Crayon Mode and the page report: errors with the file and line (red), steps

@@ -128,6 +128,13 @@ table.meas td.d{color:#8d94a5;text-align:right;width:56px}
 <div id="txList"></div>
 <div class="btns" id="txBakeRow" style="display:none"><button id="bTxBake">Bake textures into the mesh</button><label style="flex:1;align-self:center"><input type="checkbox" id="txForce"> rebuild even if the mesh changed</label></div>
 <div class="hint" id="txEdited"></div>
+<h3>Detail map</h3>
+<div class="hint">Which areas deserve the most detail (red) and the least (blue). Place points and set their detail and radius; detail fades from each point's centre to its edge, measured along the surface. Shape Reduce uses it ("Use detail map").</div>
+<div class="btns"><button id="dmPlace">Place points: click the mirror</button><button id="dmCursor" title="Add a point where Blender's 3D cursor is">Add at 3D cursor</button><button id="dmShow">Show map</button><button id="dmPaint" title="Weight Paint on crayon_detail_paint: 0.5 = no change, 1 = more, 0 = less">Paint touch-up</button><button id="dmClear">Remove all</button></div>
+<div class="row"><label>Where circles overlap</label><select id="dmMode"><option value="overlap">Overlapping: effects add up</option><option value="nearest">Non-overlapping: closest point only</option></select></div>
+<div class="row"><label>Mirror new points</label><input type="checkbox" id="dmMirror" checked></div>
+<div id="dmBase"></div>
+<div id="dmPoints"></div>
 <h3>Your tools</h3>
 <div class="btns"><button id="bReload">Reload tools</button></div>
 <div id="tools"></div>
@@ -211,8 +218,10 @@ cv.onmousedown=e=>{e.preventDefault();document.activeElement&&document.activeEle
   if(e.button===1){mode=e.shiftKey?'pan':(e.ctrlKey?'zoom':'orbit')}
   else if(e.button===0){mode=e.altKey?(e.shiftKey?'pan':(e.ctrlKey?'zoom':'orbit')):'orbit'}
   else if(e.button===2){mode='pan'}
-  drag={x:e.clientX,y:e.clientY,mode}};
-window.onmouseup=()=>drag=null;
+  drag={x:e.clientX,y:e.clientY,mode,x0:e.clientX,y0:e.clientY,button:e.button}};
+window.onmouseup=e=>{const d=drag;drag=null;
+  if(d&&dmPlacing&&d.button===0&&Math.hypot(e.clientX-d.x0,e.clientY-d.y0)<4){const hit=pickSurface(e.clientX,e.clientY);
+    if(hit)api('dm_add',{co:hit});else log('no surface under the mouse there')}};
 window.onmousemove=e=>{if(!drag)return;const dx=e.clientX-drag.x,dy=e.clientY-drag.y;drag.x=e.clientX;drag.y=e.clientY;
   if(drag.mode==='pan')pan(dx,dy);else if(drag.mode==='zoom')zoom(Math.exp(dy*0.01));else orbit(dx,dy);draw()};
 cv.onwheel=e=>{e.preventDefault();const d=Math.sign(e.deltaY)*Math.min(Math.abs(e.deltaY),120);
@@ -304,7 +313,7 @@ function draw(){
   const V=look(eye,[cam.tx,cam.ty,cam.tz],[0,0,1]);
   const hh=cam.dist*Math.tan(FOV/2);
   let Pm;if(ortho){Pm=new Float32Array(16);Pm[0]=1/(hh*w/h);Pm[5]=1/hh;Pm[10]=-2/(cam.dist*100);Pm[14]=0;Pm[15]=1}else Pm=persp(FOV,w/h,cam.dist*0.02,cam.dist*20);
-  const M=mul(Pm,V);drawGizmo(V);
+  const M=mul(Pm,V);lastPV=M;drawGizmo(V);
   if(PICTURE_MODE){picture(w,h);return}
   let Ms=null;if(snap&&cmp==='side by side'){ // next to the body as seen from this view (along the camera's right)
     const rv=[-Math.sin(cam.yaw),Math.cos(cam.yaw)],acr=b=>Math.abs(rv[0])*(b[3]-b[0])+Math.abs(rv[1])*(b[4]-b[1]);
@@ -335,6 +344,7 @@ function draw(){
     const L=new Float32Array(bones.length*6);bones.forEach((b,i)=>{L.set(b.h,i*6);L.set(b.t,i*6+3)});
     const bb=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,bb);gl.bufferData(gl.ARRAY_BUFFER,L,gl.STREAM_DRAW);gl.vertexAttribPointer(a,3,gl.FLOAT,false,0,0);
     gl.disable(gl.DEPTH_TEST);gl.uniform4f(gl.getUniformLocation(pLine,'col'),1,.62,.1,1);gl.drawArrays(gl.LINES,0,bones.length*2);gl.enable(gl.DEPTH_TEST);gl.deleteBuffer(bb)}
+  drawDetailMarks(M);
 }
 window.onresize=draw;
 // ---------------- panels
@@ -630,6 +640,58 @@ function renderRig(d){
   if(sig!==rigSig){rigSig=sig;box.innerHTML='';d.roles.forEach(role=>{const row=document.createElement('div');row.className='row';const l=document.createElement('span');l.style.flex='1';l.textContent=role;
     const sel=document.createElement('select');sel.id='rig_'+role;fillSelect(sel,d.bones,['','(not set)']);sel.onchange=()=>api('rig_map',{role,bone:sel.value});row.appendChild(l);row.appendChild(sel);box.appendChild(row)})}
   d.roles.forEach(role=>{const sel=$('rig_'+role);if(sel&&document.activeElement!==sel)sel.value=d.map[role]||''})}
+// ---------------- Detail map: points, picking on the mirror
+let dmPlacing=false,dmSig='',dmPts=[],dmSize=1,lastPV=null;
+$('dmPlace').onclick=()=>{dmPlacing=!dmPlacing;$('dmPlace').classList.toggle('on',dmPlacing);
+  $('dmPlace').textContent=dmPlacing?'Placing: click the mirror (press to stop)':'Place points: click the mirror';cv.style.cursor=dmPlacing?'crosshair':''};
+$('dmCursor').onclick=()=>api('dm_add',{});$('dmShow').onclick=()=>api('dm_show',{});$('dmPaint').onclick=()=>api('dm_paint',{});
+$('dmClear').onclick=()=>{if(confirm('Remove every detail point?'))api('dm_clear',{})};
+$('dmMode').onchange=()=>api('dm_settings',{mode:$('dmMode').value});$('dmMirror').onchange=()=>api('dm_settings',{mirror:$('dmMirror').checked});
+const dmBaseIn=slider($('dmBase'),'dm_base','Base level (outside the points) %',0,100,1,50,v=>{clearTimeout(dmBaseIn.t);dmBaseIn.t=setTimeout(()=>api('dm_settings',{base:v/100}),120)},0);
+function dmSend(id,field,v){const k=id+field;clearTimeout(dmSend[k]);dmSend[k]=setTimeout(()=>api('dm_set',{id,[field]:v}),120)}
+function renderDetail(d){
+  if(!d)return;dmPts=d.points||[];dmSize=d.size||1;
+  if(document.activeElement!==$('dmMode'))$('dmMode').value=d.mode||'overlap';$('dmMirror').checked=d.mirror!==false;
+  if((Date.now()-(busy['dm_base']||0))>600)dmBaseIn.value=Math.round((d.base??0.5)*100);
+  const sig=JSON.stringify(dmPts.map(p=>[p.id,p.name,p.twin||0]))+dmSize;
+  if(sig!==dmSig){dmSig=sig;const box=$('dmPoints');box.innerHTML='';
+    if(!d.loaded){box.innerHTML='<div class="hint">Load a mesh first.</div>'}
+    else if(!dmPts.length){box.innerHTML='<div class="hint">No points yet. Press Place points and click the mirror (e.g. on each eye), or put the 3D cursor on the surface and press Add at 3D cursor.</div>'}
+    dmPts.forEach(p=>{if(p.twin&&p.name.endsWith('(mirror)'))return;
+      const c=document.createElement('div');c.className='tool';const t=document.createElement('b');t.textContent=p.name+(p.twin?' + mirror':'');c.appendChild(t);
+      const cm=Math.max(1,Math.round(dmSize*100*0.5));
+      slider(c,'dm_d'+p.id,'Detail %',0,100,1,Math.round(p.detail*100),v=>dmSend(p.id,'detail',v/100),0);
+      slider(c,'dm_r'+p.id,'Radius (cm)',0.2,cm,0.1,+(p.radius*100).toFixed(1),v=>dmSend(p.id,'radius',v/100),1);
+      slider(c,'dm_h'+p.id,'Hardness %',0,95,1,Math.round((p.hardness??0.3)*100),v=>dmSend(p.id,'hardness',v/100),0);
+      const bt=document.createElement('div');bt.className='btns';const del=document.createElement('button');del.textContent='Remove';del.onclick=()=>api('dm_delete',{id:p.id});bt.appendChild(del);c.appendChild(bt);
+      box.appendChild(c)})}
+  draw()}
+function inv4(m){const a=m,o=new Float32Array(16);
+  const b00=a[0]*a[5]-a[1]*a[4],b01=a[0]*a[6]-a[2]*a[4],b02=a[0]*a[7]-a[3]*a[4],b03=a[1]*a[6]-a[2]*a[5],b04=a[1]*a[7]-a[3]*a[5],b05=a[2]*a[7]-a[3]*a[6],
+  b06=a[8]*a[13]-a[9]*a[12],b07=a[8]*a[14]-a[10]*a[12],b08=a[8]*a[15]-a[11]*a[12],b09=a[9]*a[14]-a[10]*a[13],b10=a[9]*a[15]-a[11]*a[13],b11=a[10]*a[15]-a[11]*a[14];
+  let det=b00*b11-b01*b10+b02*b09+b03*b08-b04*b07+b05*b06;if(!det)return null;det=1/det;
+  o[0]=(a[5]*b11-a[6]*b10+a[7]*b09)*det;o[1]=(a[2]*b10-a[1]*b11-a[3]*b09)*det;o[2]=(a[13]*b05-a[14]*b04+a[15]*b03)*det;o[3]=(a[10]*b04-a[9]*b05-a[11]*b03)*det;
+  o[4]=(a[6]*b08-a[4]*b11-a[7]*b07)*det;o[5]=(a[0]*b11-a[2]*b08+a[3]*b07)*det;o[6]=(a[14]*b02-a[12]*b05-a[15]*b01)*det;o[7]=(a[8]*b05-a[10]*b02+a[11]*b01)*det;
+  o[8]=(a[4]*b10-a[5]*b08+a[7]*b06)*det;o[9]=(a[1]*b08-a[0]*b10-a[3]*b06)*det;o[10]=(a[12]*b04-a[13]*b02+a[15]*b00)*det;o[11]=(a[9]*b02-a[8]*b04-a[11]*b00)*det;
+  o[12]=(a[5]*b07-a[4]*b09-a[6]*b06)*det;o[13]=(a[0]*b09-a[1]*b07+a[2]*b06)*det;o[14]=(a[13]*b01-a[12]*b03-a[14]*b00)*det;o[15]=(a[8]*b03-a[9]*b01+a[10]*b00)*det;return o}
+function xf(M,v){const x=M[0]*v[0]+M[4]*v[1]+M[8]*v[2]+M[12],y=M[1]*v[0]+M[5]*v[1]+M[9]*v[2]+M[13],z=M[2]*v[0]+M[6]*v[1]+M[10]*v[2]+M[14],w=M[3]*v[0]+M[7]*v[1]+M[11]*v[2]+M[15];return [x/w,y/w,z/w]}
+function pickSurface(cx,cy){ // the point of the mirror's mesh under the mouse (world space), or null
+  if(!lastMesh||!lastPV)return null;const r=cv.getBoundingClientRect();const nx=(cx-r.left)/r.width*2-1,ny=1-(cy-r.top)/r.height*2;
+  const I4=inv4(lastPV);if(!I4)return null;const o=xf(I4,[nx,ny,-1]),f=xf(I4,[nx,ny,1]);const d=[f[0]-o[0],f[1]-o[1],f[2]-o[2]];
+  const P=lastMesh.P,I=lastMesh.I,nt=lastMesh.nt;let best=Infinity;
+  for(let t=0;t<nt;t++){const a=I[t*3]*3,b=I[t*3+1]*3,c=I[t*3+2]*3;
+    const e1x=P[b]-P[a],e1y=P[b+1]-P[a+1],e1z=P[b+2]-P[a+2],e2x=P[c]-P[a],e2y=P[c+1]-P[a+1],e2z=P[c+2]-P[a+2];
+    const px=d[1]*e2z-d[2]*e2y,py=d[2]*e2x-d[0]*e2z,pz=d[0]*e2y-d[1]*e2x;const det=e1x*px+e1y*py+e1z*pz;if(Math.abs(det)<1e-12)continue;const id=1/det;
+    const sx=o[0]-P[a],sy=o[1]-P[a+1],sz=o[2]-P[a+2];const u=(sx*px+sy*py+sz*pz)*id;if(u<0||u>1)continue;
+    const qx=sy*e1z-sz*e1y,qy=sz*e1x-sx*e1z,qz=sx*e1y-sy*e1x;const v=(d[0]*qx+d[1]*qy+d[2]*qz)*id;if(v<0||u+v>1)continue;
+    const s=(e2x*qx+e2y*qy+e2z*qz)*id;if(s>0&&s<best)best=s}
+  return best<Infinity?[o[0]+d[0]*best,o[1]+d[1]*best,o[2]+d[2]*best]:null}
+function drawDetailMarks(M){ // a small cross at each point, drawn on top
+  if(!dmPts.length)return;const L=[];const k=dmSize*0.012;
+  dmPts.forEach(p=>{const w=p.world;if(!w)return;L.push(w[0]-k,w[1],w[2],w[0]+k,w[1],w[2],w[0],w[1]-k,w[2],w[0],w[1]+k,w[2],w[0],w[1],w[2]-k,w[0],w[1],w[2]+k)});
+  resetAttribs();gl.useProgram(pLine);gl.uniformMatrix4fv(gl.getUniformLocation(pLine,'mvp'),false,M);const a=gl.getAttribLocation(pLine,'p');
+  const bb=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,bb);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(L),gl.STREAM_DRAW);gl.enableVertexAttribArray(a);gl.vertexAttribPointer(a,3,gl.FLOAT,false,0,0);
+  gl.disable(gl.DEPTH_TEST);gl.uniform4f(gl.getUniformLocation(pLine,'col'),1,1,1,1);gl.drawArrays(gl.LINES,0,L.length/3);gl.enable(gl.DEPTH_TEST);gl.deleteBuffer(bb)}
 // ---------------- Terminal: what Blender and this page report (errors, slow steps, loads, connection)
 const termEl=$('term');let termSeen=0,termOnceSet=new Set(),downSince=0,lastOk=0,pageBad=new Set();
 const TERM_COL={error:'#ff6b6b',slow:'#ffd43b',page:'#ff922b',file:'#74c0fc',ok:'#8ce99a',info:'#c1c7d6',conn:'#ff922b'};
@@ -672,7 +734,7 @@ async function poll(){
   R('body shape',()=>renderSliders(s.sliders||[],s.groups||[],s.pivots||{}));R('tools',()=>renderTools(s.tools||[]));
   if(x.pose)R('pose tester',()=>renderPose(x.pose,s.overlay_bone,s.overlay,x.weights));R('overlay groups',()=>renderOvGroups(s.groups||[]));
   if(s.extra){R('body composition',()=>renderComp(x.comp,s.groups||[]));R('presets',()=>renderPresets(x.presets));R('tape measure',()=>renderMeasure(x.measure));
-    R('my poses',()=>renderPoselib(x.poselib));R('symmetry',()=>renderSym(x.symmetry,s.groups||[]));R('textures',()=>renderTexture(x.texture));R('rig bones',()=>renderRig(x.rigmap))}
+    R('my poses',()=>renderPoselib(x.poselib));R('symmetry',()=>renderSym(x.symmetry,s.groups||[]));R('textures',()=>renderTexture(x.texture));R('rig bones',()=>renderRig(x.rigmap));R('detail map',()=>renderDetail(x.detail))}
   pageBad.forEach(n=>{if(!bad.includes(n))pageBad.delete(n)});
   $('dot').className=s.status==='ok'?'ok':(s.loaded===false?'idle':'');
   $('stat').textContent=(s.status==='ok'?('Connected: '+(s.target||'')):s.status)+(bad.length?'  (page problem in: '+bad.join(', ')+'; see Terminal)':'');
