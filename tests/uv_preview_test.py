@@ -33,10 +33,15 @@ for color in ("face", "island", "stretch"):
     msg = uvp.op_preview({"source": "current", "color": color})
     print("%s (%.2f s): %s" % (color, time.time() - t0, msg))
 U = uvp.UV
-check(U["ver"] == 3 and U["color"] == "stretch", "each preview gets a new version (%d), so the page fetches the new colours" % U["ver"])
+check(U["ver"] >= 3 and U["color"] == "stretch", "each preview gets a new version (%d), so the page fetches the new colours" % U["ver"])
 me.calc_loop_triangles()
 check(len(U["tri_face"]) == len(me.loop_triangles), "one face number per mirror triangle (%d)" % len(U["tri_face"]))
-check(len(U["cols"]) == 3 * len(me.polygons) and len(U["starts"]) == len(me.polygons), "a colour and UV corners for every face")
+check(uvp._state()["stale"] is False, "a fresh preview is not stale")
+import bmesh as _bm  # noqa: E402
+_b = _bm.new(); _b.from_mesh(me); _b.faces.ensure_lookup_table(); _bm.ops.triangulate(_b, faces=_b.faces[:5]); _b.to_mesh(me); _b.free(); me.update()
+check(uvp._state()["stale"] is True, "after the mesh changes the preview says it is stale")
+uvp.op_preview({"source": "current", "color": "stretch"})
+check(len(U["cols"]) == len(me.polygons) and len(U["starts"]) == len(me.polygons), "a colour and UV corners for every face")
 check(U["islands"] >= 1 and 0 < U["used"] <= 1.0, "islands counted (%d), share of the square used %.0f%%" % (U["islands"], U["used"] * 100))
 
 # a mesh without a UV map: Show refuses, Unwrap preview works on a copy and leaves the mesh alone

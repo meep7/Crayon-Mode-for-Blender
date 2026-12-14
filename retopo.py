@@ -249,8 +249,9 @@ def _quadriflow(tmp, target, symmetric, seed):
                 o.select_set(False)
             tmp.select_set(True)
             bpy.context.view_layer.objects.active = tmp
-            r = bpy.ops.object.quadriflow_remesh(target_faces=int(ask), use_mesh_symmetry=symmetric, use_preserve_sharp=False,
-                                                 use_preserve_boundary=True, seed=seed)
+            with bpy.context.temp_override(**core.ui_ctx(), object=tmp, active_object=tmp, selected_objects=[tmp]):
+                r = bpy.ops.object.quadriflow_remesh(target_faces=int(ask), use_mesh_symmetry=symmetric, use_preserve_sharp=False,
+                                                     use_preserve_boundary=True, seed=seed)
             tmp.select_set(False)
             for o in sel:
                 o.select_set(True)
@@ -469,3 +470,14 @@ core.TOOLS_RELOAD_HOOKS.append(_register_card)
 core.LONG_LABELS["retopo_preview"] = "Retopologize"
 EXTRA_STATE["retopo"] = lambda: {k: S[k] for k in ("faces0", "faces", "sim")} if S else {}
 OPS.update({"retopo_preview": retopo_steps, "retopo_apply": op_apply, "retopo_cancel": op_cancel})
+
+
+def _on_unload():
+    if S:
+        try:
+            op_cancel()
+        except Exception:
+            S.clear()
+
+
+core.UNLOAD_HOOKS.append(_on_unload)

@@ -503,3 +503,11 @@ def _sug_heat(ob, rest, posed, tris):
 
 EXTRA_OVERLAYS["suggest"] = {"build": _sug_heat, "label": lambda: "suggested detail: blue = little, red = a lot (yellow crosses: where points would go)"}
 OPS["dm_suggest"] = op_suggest
+
+
+def _on_unload():
+    SUG.update(points=[], score=None)
+    CACHE.update(key=None, vals=None, graph=None, graph_key=None, kd=None)
+
+
+core.UNLOAD_HOOKS.append(_on_unload)

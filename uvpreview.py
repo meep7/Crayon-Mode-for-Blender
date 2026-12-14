@@ -40,55 +40,58 @@ def _read_uvs(me, layer):
     return uv, starts, counts, lv
 
 
-def _islands(me, uv, starts, counts, lv):
-    """island number per face: faces joined by an edge whose two corners have the same UVs on both faces"""
-    nf = len(starts)
-    parent = list(range(nf))
+def _next_loop(starts, counts):
+    """for every corner (loop), the next corner of the same face"""
+    nl = int(counts.sum())
+    face = np.repeat(np.arange(len(starts)), counts)
+    pos = np.arange(nl) - starts[face]
+    return np.where(pos == counts[face] - 1, starts[face], np.arange(nl) + 1), face
 
-    def find(a):
-        while parent[a] != a:
-            parent[a] = parent[parent[a]]
-            a = parent[a]
-        return a
-    seen = {}
-    for f in range(nf):
-        s, c = int(starts[f]), int(counts[f])
-        for k in range(c):
-            a, b = s + k, s + (k + 1) % c
-            va, vb = int(lv[a]), int(lv[b])
-            key = (min(va, vb), max(va, vb))
-            ua = (round(float(uv[a, 0]), 5), round(float(uv[a, 1]), 5))
-            ub = (round(float(uv[b, 0]), 5), round(float(uv[b, 1]), 5))
-            sig = (ua, ub) if va < vb else (ub, ua)
-            if key in seen:
-                g, sg = seen[key]
-                if sg == sig:
-                    ra, rb = find(f), find(g)
-                    if ra != rb:
-                        parent[ra] = rb
-            else:
-                seen[key] = (f, sig)
-    roots = {}
-    out = np.empty(nf, dtype=np.int64)
-    for f in range(nf):
-        out[f] = roots.setdefault(find(f), len(roots))
-    return out
+
+def _islands(me, uv, starts, counts, lv):
+    """island number per face: faces joined by an edge whose two corners have the same UVs on both faces (all at once, in numpy)"""
+    nf = len(starts)
+    if nf == 0:
+        return np.zeros(0, dtype=np.int64)
+    nxt, face = _next_loop(starts, counts)
+    a, b = lv, lv[nxt]
+    lo, hi = np.minimum(a, b), np.maximum(a, b)
+    q = np.round(uv * 1e5).astype(np.int64)                   # UVs to 5 decimals, as integers
+    ua, ub = q, q[nxt]
+    swap = a > b                                               # the corner at the lower vertex first
+    u1 = np.where(swap[:, None], ub, ua)
+    u2 = np.where(swap[:, None], ua, ub)
+    key = np.stack([lo, hi, u1[:, 0], u1[:, 1], u2[:, 0], u2[:, 1]], axis=1)
+    order = np.lexsort(key.T[::-1])
+    ks = key[order]
+    same = np.all(ks[1:] == ks[:-1], axis=1)                   # the same edge with the same UVs on both sides: joined
+    fa, fb = face[order][:-1][same], face[order][1:][same]
+    label = np.arange(nf)
+    for _ in range(200):                                       # spread the smallest label across joined faces until it settles
+        m = np.minimum(label[fa], label[fb])
+        new = label.copy()
+        np.minimum.at(new, fa, m)
+        np.minimum.at(new, fb, m)
+        new = new[new]
+        if np.array_equal(new, label):
+            break
+        label = new
+    _u, out = np.unique(label, return_inverse=True)
+    return out.astype(np.int64)
+
+
+def _uv_areas(uv, starts, counts):
+    nxt, face = _next_loop(starts, counts)
+    cr = uv[:, 0] * uv[nxt, 1] - uv[:, 1] * uv[nxt, 0]
+    return 0.5 * np.abs(np.bincount(face, weights=cr, minlength=len(starts)))
 
 
 def _stretch(me, uv, starts, counts, lv):
     """per face: log2 of (its share of the UV area) / (its share of the mesh area); 0 = even"""
-    co = np.empty(len(me.vertices) * 3)
-    me.vertices.foreach_get("co", co)
-    co = co.reshape(-1, 3)
     nf = len(starts)
     a3 = np.empty(nf)
     me.polygons.foreach_get("area", a3)
-    a2 = np.zeros(nf)
-    for f in range(nf):
-        s, c = int(starts[f]), int(counts[f])
-        p = uv[s:s + c]
-        x, y = p[:, 0], p[:, 1]
-        a2[f] = 0.5 * abs(float(np.dot(x, np.roll(y, -1)) - np.dot(y, np.roll(x, -1))))
+    a2 = _uv_areas(uv, starts, counts)
     t3, t2 = a3.sum(), a2.sum()
     if t3 <= 0 or t2 <= 0:
         return np.zeros(nf)
@@ -110,10 +113,11 @@ def _unwrap_copy(ob):
         bpy.context.view_layer.objects.active = tmp
         if not me.uv_layers:
             me.uv_layers.new(name="UVMap")
-        bpy.ops.object.mode_set(mode="EDIT")
-        bpy.ops.mesh.select_all(action="SELECT")
-        bpy.ops.uv.smart_project(angle_limit=np.radians(66.0), island_margin=0.02)
-        bpy.ops.object.mode_set(mode="OBJECT")
+        with bpy.context.temp_override(**core.ui_ctx(), object=tmp, active_object=tmp, edit_object=tmp, selected_objects=[tmp]):
+            bpy.ops.object.mode_set(mode="EDIT")
+            bpy.ops.mesh.select_all(action="SELECT")
+            bpy.ops.uv.smart_project(angle_limit=np.radians(66.0), island_margin=0.02)
+            bpy.ops.object.mode_set(mode="OBJECT")
         data = _read_uvs(me, me.uv_layers.active)
         return data, me
     finally:
@@ -150,38 +154,32 @@ def op_preview(p):
             bpy.data.meshes.remove(unwrap_me)
     nf = len(starts)
     if color == "island":
-        cols = [_palette(int(i)) for i in isl]
+        pal = np.array([_palette(i) for i in range(int(isl.max()) + 1 if nf else 0)])
+        cols = pal[isl] if nf else np.zeros((0, 3))
     elif color == "stretch":
-        cols = []
-        for s in st:
-            t = max(-1.0, min(1.0, float(s)))                  # -1 = half the size, +1 = double
-            cols.append((0.2 + 0.8 * max(t, 0), 0.85 - 0.6 * abs(t), 0.2 + 0.8 * max(-t, 0)))
+        tt = np.clip(st, -1.0, 1.0)                            # -1 = half the size, +1 = double
+        cols = np.stack([0.2 + 0.8 * np.maximum(tt, 0), 0.85 - 0.6 * np.abs(tt), 0.2 + 0.8 * np.maximum(-tt, 0)], axis=1)
     else:
-        cols = [_palette(f) for f in range(nf)]
+        k = np.arange(nf)
+        hue = (k * 0.618033988749895) % 1.0                   # the same golden-ratio palette, for every face at once
+        sat = 0.55 + 0.25 * ((k // 7) % 2)
+        val = 0.95 - 0.2 * ((k // 3) % 2)
+        cols = _hsv(hue, sat, val)
     me.calc_loop_triangles()
     tf = np.empty(len(me.loop_triangles), dtype=np.int64)
     me.loop_triangles.foreach_get("polygon_index", tf)
-    used = float(np.clip(_area_used(uv, starts, counts), 0, 1))
+    used = float(np.clip(_uv_areas(uv, starts, counts).sum(), 0, 1))
     outside = int(((uv < -1e-4) | (uv > 1 + 1e-4)).any(axis=1).sum())
     bad = int((np.abs(st) > 1.0).sum())
     VER[0] += 1
     UV.clear()
-    UV.update(on=True, ver=VER[0], color=color, source=source, uv=np.round(uv, 5).ravel().tolist(),
-              starts=starts.tolist(), counts=counts.tolist(), cols=[round(c, 3) for col in cols for c in col], tri_face=tf.tolist(),
+    UV.update(on=True, ver=VER[0], color=color, source=source, key=_mesh_key(ob), uv=uv.astype(np.float32), starts=starts.astype(np.uint32),
+              counts=counts.astype(np.uint32), cols=np.clip(np.asarray(cols) * 255, 0, 255).astype(np.uint8), tri_face=tf.astype(np.uint32),
               islands=int(isl.max()) + 1 if nf else 0, used=used, outside=outside, stretched=bad, faces=nf, name=src_name)
     msg = ("%s: %s faces in %d islands; %.0f%% of the square used; %d corners outside 0-1; %d faces stretched or squashed more than 2x"
            % (src_name, format(nf, ","), UV["islands"], used * 100, outside, bad))
     core.log("UV preview: " + msg, "info")
     return msg
-
-
-def _area_used(uv, starts, counts):
-    tot = 0.0
-    for f in range(len(starts)):
-        s, c = int(starts[f]), int(counts[f])
-        p = uv[s:s + c]
-        tot += 0.5 * abs(float(np.dot(p[:, 0], np.roll(p[:, 1], -1)) - np.dot(p[:, 1], np.roll(p[:, 0], -1))))
-    return tot
 
 
 def op_off(_p=None):
@@ -190,18 +188,39 @@ def op_off(_p=None):
     return "UV preview off"
 
 
+def _mesh_key(ob):
+    me = ob.data
+    return (ob.name, me.name, len(me.vertices), len(me.polygons), len(me.loops))
+
+
 def _state():
     if not UV.get("on"):
         return {"on": False}
-    return {k: UV[k] for k in ("on", "ver", "color", "source", "islands", "used", "outside", "stretched", "faces", "name")}
+    out = {k: UV[k] for k in ("on", "ver", "color", "source", "islands", "used", "outside", "stretched", "faces", "name")}
+    ob = core.body()
+    out["stale"] = ob is None or _mesh_key(ob) != UV.get("key")          # the mesh changed since this preview was made
+    return out
 
 
-def uv_json():
-    """the full UV data for the page (fetched once per version, not in every state message)"""
-    import json
+def uv_bytes():
+    """the full UV data for the page, binary (fetched once per version): uint32 header [ver, faces, loops, triangles], then
+    uv float32 (loops x 2), starts uint32, counts uint32, tri_face uint32, colours uint8 (faces x 3)"""
     if not UV.get("on"):
-        return json.dumps({"on": False})
-    return json.dumps({k: UV[k] for k in ("on", "ver", "uv", "starts", "counts", "cols", "tri_face", "color")})
+        return np.zeros(4, dtype=np.uint32).tobytes()
+    nf, nl, nt = len(UV["starts"]), len(UV["uv"]), len(UV["tri_face"])
+    head = np.array([UV["ver"], nf, nl, nt], dtype=np.uint32).tobytes()
+    return head + UV["uv"].tobytes() + UV["starts"].tobytes() + UV["counts"].tobytes() + UV["tri_face"].tobytes() + UV["cols"].tobytes()
+
+
+def _hsv(h, s, v):
+    """hsv to rgb for arrays"""
+    i = np.floor(h * 6).astype(int) % 6
+    f = h * 6 - np.floor(h * 6)
+    p, q, t2 = v * (1 - s), v * (1 - f * s), v * (1 - (1 - f) * s)
+    r = np.choose(i, [v, q, p, p, t2, v])
+    g = np.choose(i, [t2, v, v, q, p, p])
+    b = np.choose(i, [p, p, t2, v, v, q])
+    return np.stack([r, g, b], axis=1)
 
 
 EXTRA_STATE["uv"] = _state
@@ -209,3 +228,6 @@ OPS.update({"uv_preview": op_preview, "uv_off": op_off})
 core.NEEDS_NO_MESH.add("uv_off")
 core.NO_UNDO.update({"uv_preview", "uv_off"})
 core.SLOW_OPS["uv_preview"] = "Building the UV preview"
+
+
+core.UNLOAD_HOOKS.append(op_off)

@@ -58,6 +58,11 @@ def browse():
                 if el:
                     bb = el.bounding_box()
                     pg.mouse.click(bb["x"] + bb["width"] * 0.6, bb["y"] + bb["height"] * 0.5)
+            if step[0] == "keep":                   # a card keeps its settings when it is rebuilt (its options changed)
+                out["kept"] = pg.evaluate("""()=>{const inp=$('t_shape_reduce_detail_strength');if(!inp)return 'no slider';
+                  inp.value=0.35;inp.dispatchEvent(new Event('input',{bubbles:true}));
+                  const list=JSON.parse(toolSig);list.forEach(x=>{if(x.id==='shape_reduce')x.params[0].options=x.params[0].options.concat(['made up group'])});
+                  toolSig='';renderTools(list);return String(+$('t_shape_reduce_detail_strength').value)}""")
             if step[0] == "canvas":                 # a plain left click in the middle of the mirror
                 box = pg.query_selector("canvas").bounding_box()
                 pg.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] * 0.45)
@@ -75,6 +80,7 @@ out["plan"] = [("look", 2.0), ("click", 0.5, "#loadBtn"), ("look", 12.0), ("look
                ("shot", 0.5, "#srChart", "chart.png"), ("srclick", 0.2), ("look", 2.0), ("shot", 0.5, "#srChart", "chart_picked.png"),
                ("js", 0.2, RUN), ("sample", 0.0, 2.0), ("click", 0.1, "#progCancel"), ("sample", 0.0, 2.0),("look", 2.0), ("click", 0.5, "#loadBtn"), ("look", 3.0), ("js", 0.2, "api('set',{name:'nope',value:1})"), ("look", 1.5),
                ("click", 0.3, "#dmPlace"), ("canvas", 0.5), ("look", 2.5),
+               ("keep", 0.3),
                ("click", 0.5, "#unloadBtn"), ("look", 2.0)]
 th = threading.Thread(target=browse); th.start()
 while th.is_alive():
@@ -95,6 +101,8 @@ fails = [s for s in out["status"] if "not answering" in s[1] or "page problem" i
 fails += ["page said not answering during a long task: " + b[3] for b in bar if "not answering" in b[3]][:1]
 if not BIG and len(pcts) < 4:
     fails.append("the progress bar did not move through several percentages (%s)" % pcts)
+if not BIG and str(out.get("kept")) != "0.35":
+    fails.append("a rebuilt tool card lost its setting (slider came back as %s, not 0.35)" % out.get("kept"))
 if not BIG and not out.get("chart"):
     fails.append("the Shape Reduce chart did not appear after Analyse")
 if not BIG and "Shape Reduce: preview: preview:" not in out.get("term", ""):

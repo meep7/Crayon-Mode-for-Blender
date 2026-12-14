@@ -44,57 +44,71 @@ def _coords(me):
 
 
 def report(ob, faces):
-    """counts and per-vertex problem map for the part"""
+    """counts and per-vertex problem map for the part (all in numpy: a few seconds on a million-point mesh)"""
     me = ob.data
-    fs = set(int(f) for f in faces)
-    sizes = {3: 0, 4: 0, "n": 0}
+    nv, nf = len(me.vertices), len(me.polygons)
     P = _coords(me)
-    thin_v = set()
-    for i in fs:
-        poly = me.polygons[i]
-        k = len(poly.vertices)
-        sizes[k if k in (3, 4) else "n"] += 1
-        vs = [P[v] for v in poly.vertices]
-        ed = [np.linalg.norm(vs[(j + 1) % k] - vs[j]) for j in range(k)]
-        longest = max(ed)
-        if longest > 0 and poly.area > 0:
-            height = 2.0 * poly.area / longest if k == 3 else poly.area / longest
-            if longest / max(height, 1e-12) > THIN:
-                thin_v.update(poly.vertices)
-    bm = bmesh.new()
-    bm.from_mesh(me)
-    bm.faces.ensure_lookup_table()
-    verts = {v for i in fs for v in bm.faces[i].verts}
-    poles3 = poles5 = 0
-    pole_v = set()
-    for v in verts:
-        if v.is_boundary or not v.link_faces:
-            continue
-        if not all(len(f.verts) == 4 for f in v.link_faces):
-            continue                                        # poles only mean something in quad areas
-        k = len(v.link_edges)
-        if k == 3:
-            poles3 += 1; pole_v.add(v.index)
-        elif k >= 5:
-            poles5 += 1; pole_v.add(v.index)
-    uneven = np.zeros(len(me.vertices))
-    local = []
-    for v in verts:                                         # how different the edges around each point are (a dense head next to
-        ls = [e.calc_length() for e in v.link_edges]        # a sparse back is fine; one long and one short edge at a point is not)
-        if len(ls) > 1:
-            a = np.array(ls)
-            m = a.mean()
-            if m > 0:
-                uneven[v.index] = (a.max() - a.min()) / m
-                local.append(a.std() / m)
-    bm.free()
-    spread = float(np.mean(local)) if local else 0.0
+    starts = np.empty(nf, dtype=np.int64)
+    counts = np.empty(nf, dtype=np.int64)
+    me.polygons.foreach_get("loop_start", starts)
+    me.polygons.foreach_get("loop_total", counts)
+    lv = np.empty(len(me.loops), dtype=np.int64)
+    me.loops.foreach_get("vertex_index", lv)
+    le = np.empty(len(me.loops), dtype=np.int64)
+    me.loops.foreach_get("edge_index", le)
+    area = np.empty(nf)
+    me.polygons.foreach_get("area", area)
+    inpart = np.zeros(nf, dtype=bool)
+    inpart[np.asarray(faces, dtype=np.int64)] = True
+    face_of = np.repeat(np.arange(nf), counts)
+    pos = np.arange(len(lv)) - starts[face_of]
+    nxt = np.where(pos == counts[face_of] - 1, starts[face_of], np.arange(len(lv)) + 1)
+    sizes = {3: int(((counts == 3) & inpart).sum()), 4: int(((counts == 4) & inpart).sum()), "n": int(((counts > 4) & inpart).sum())}
+    # thin faces: longest side much longer than the face is tall
+    ln = np.linalg.norm(P[lv[nxt]] - P[lv], axis=1)
+    longest = np.zeros(nf)
+    np.maximum.at(longest, face_of, ln)
+    height = np.where(counts == 3, 2.0 * area, area) / np.maximum(longest, 1e-12)
+    thin_f = inpart & (area > 0) & (longest / np.maximum(height, 1e-12) > THIN)
+    thin_v = np.zeros(nv, dtype=bool)
+    thin_v[lv[thin_f[face_of]]] = True
+    # points of the part; the faces around each point; border points (an edge with one face)
+    vin = np.zeros(nv, dtype=bool)
+    vin[lv[inpart[face_of]]] = True
+    e = np.empty(len(me.edges) * 2, dtype=np.int64)
+    me.edges.foreach_get("vertices", e)
+    e = e.reshape(-1, 2)
+    efaces = np.bincount(le, minlength=len(e))
+    border_v = np.zeros(nv, dtype=bool)
+    border_v[e[efaces == 1].ravel()] = True
+    nfaces_v = np.bincount(lv, minlength=nv)
+    nquads_v = np.bincount(lv, weights=(counts[face_of] == 4).astype(float), minlength=nv)
+    valence = np.bincount(e.ravel(), minlength=nv)
+    quad_area = vin & ~border_v & (nfaces_v > 0) & (nquads_v == nfaces_v)     # poles only mean something in quad areas
+    pole3 = quad_area & (valence == 3)
+    pole5 = quad_area & (valence >= 5)
+    # spacing: how different the edges at each point are
+    el = np.linalg.norm(P[e[:, 1]] - P[e[:, 0]], axis=1)
+    ends = e.ravel()
+    l2 = np.repeat(el, 2)
+    s1 = np.bincount(ends, weights=l2, minlength=nv)
+    s2 = np.bincount(ends, weights=l2 * l2, minlength=nv)
+    mean = s1 / np.maximum(valence, 1)
+    std = np.sqrt(np.maximum(s2 / np.maximum(valence, 1) - mean * mean, 0.0))
+    mx = np.zeros(nv); np.maximum.at(mx, ends, l2)
+    mn = np.full(nv, np.inf); np.minimum.at(mn, ends, l2)
+    ok = vin & (valence > 1) & (mean > 0)
+    uneven = np.zeros(nv)
+    uneven[ok] = (mx[ok] - mn[ok]) / mean[ok]
+    spread = float((std[ok] / mean[ok]).mean()) if ok.any() else 0.0
     heat = np.clip(uneven / 2.0, 0.0, 0.5)
-    heat[list(thin_v)] = np.maximum(heat[list(thin_v)], 0.75)
-    heat[list(pole_v)] = 1.0
+    heat[thin_v] = np.maximum(heat[thin_v], 0.75)
+    heat[pole3 | pole5] = 1.0
+    poles3, poles5, n_thin = int(pole3.sum()), int(pole5.sum()), int(thin_v.sum())
     txt = ("%s faces: %d quads, %d triangles, %d n-gons; poles: %d with 3 edges, %d with 5+; %d thin faces' points; "
-           "spacing unevenness %.1f%% (how different the edges at each point are, on average)" % (format(len(fs), ","), sizes[4], sizes[3], sizes["n"], poles3, poles5, len(thin_v), spread * 100))
-    return {"quads": sizes[4], "tris": sizes[3], "ngons": sizes["n"], "poles3": poles3, "poles5": poles5, "thin": len(thin_v),
+           "spacing unevenness %.1f%% (how different the edges at each point are, on average)" % (
+               format(int(inpart.sum()), ","), sizes[4], sizes[3], sizes["n"], poles3, poles5, n_thin, spread * 100))
+    return {"quads": sizes[4], "tris": sizes[3], "ngons": sizes["n"], "poles3": poles3, "poles5": poles5, "thin": n_thin,
             "spread": spread, "heat": heat, "text": txt}
 
 
@@ -402,3 +416,15 @@ core.TICKERS.append(_refresh_card)
 core.SLOW_OPS.update({"tidy_check": "Checking the layout", "tidy_quads": "Joining triangles into quads", "tidy_undo": "Putting the mesh back"})
 core.LONG_LABELS["tidy_relax"] = "Tidy: relaxing"
 OPS.update({"tidy_check": op_check, "tidy_relax": relax_steps, "tidy_quads": op_quads, "tidy_undo": op_undo})
+
+
+def _on_unload():
+    if S.get("orig") is not None:
+        try:
+            bpy.data.meshes.remove(S["orig"])
+        except Exception:
+            pass
+    S.clear()
+
+
+core.UNLOAD_HOOKS.append(_on_unload)

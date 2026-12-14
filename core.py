@@ -82,6 +82,25 @@ SLOW_OPS = {"sym_check": "Checking symmetry", "sym_snap": "Snapping the sides", 
             "dm_suggest": "Finding detail suggestions"}
 
 
+def ui_ctx():
+    """a window / 3D view context for operators run from Crayon's timer (in Blender's window a timer has no window of its own;
+    some operators need one). Empty when Blender runs without a window (tests): the operators then use the plain context."""
+    try:
+        wm = bpy.context.window_manager
+        for win in wm.windows:
+            for area in win.screen.areas:
+                if area.type == "VIEW_3D":
+                    region = next((r for r in area.regions if r.type == "WINDOW"), None)
+                    out = {"window": win, "screen": win.screen, "area": area}
+                    if region is not None:
+                        out["region"] = region
+                    return out
+            return {"window": win, "screen": win.screen}
+    except Exception:
+        pass
+    return {}
+
+
 def run_sync(r):
     """run a command's result to the end (a generator is stepped through): for scripts and tests"""
     if not inspect.isgenerator(r):
@@ -251,10 +270,21 @@ def load(name=None):
     return msg
 
 
+UNLOAD_HOOKS = []                # each tool's "let go of anything pending" (previews put back, state cleared), run by unload()
+
+
 def unload():
+    if PROGRESS["on"]:
+        PROGRESS["cancel"] = True                       # a long job stops at its next slice
+    for hook in list(UNLOAD_HOOKS):
+        try:
+            hook()
+        except Exception as ex:                          # (after File > Open the old objects may already be gone)
+            print("Crayon Mode: unload hook %s: %s" % (getattr(hook, "__module__", "?"), ex))
     LOADED["on"] = False
     TARGET["name"] = None
     CACHE.forget()
+    CACHE.pending_read = None                           # a queued first read of the mesh that was let go
     CACHE.status = "no mesh loaded"
     log("unloaded: no mesh is read until you press Load", "file")
     return "unloaded: no mesh is read until you press Load"
@@ -751,7 +781,7 @@ class Link:
             except Exception as ex:
                 self.last_log = "tool reload error: %s" % ex
         pend = getattr(CACHE, "pending_read", None)
-        if pend == "show" and not PROGRESS["on"]:
+        if pend == "show" and not PROGRESS["on"] and LOADED["on"]:
             ob = body()
             PROGRESS.update(on=True, name="load", label="Loading %s" % (ob.name if ob else "the mesh"), frac=None, cancel=False,
                             text="reading %s vertices for the mirror..." % (format(len(ob.data.vertices), ",") if ob else "the"), t0=time.time())
@@ -939,7 +969,7 @@ class Link:
                     return self._send(200, getattr(CACHE, "edge_bytes", b""), "application/octet-stream")
                 if path == "/api/uv":                           # the UV preview's full data (large: fetched when its version changes)
                     from . import uvpreview
-                    return self._send(200, uvpreview.uv_json().encode("utf-8"))
+                    return self._send(200, uvpreview.uv_bytes(), "application/octet-stream")
                 if path == "/api/log":
                     since = int((parse_qs(urlparse(self.path).query).get("since") or ["0"])[0] or 0)
                     lines = [list(x) for x in list(LOG) if x[0] > since]

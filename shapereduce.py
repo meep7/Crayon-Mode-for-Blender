@@ -681,7 +681,7 @@ def _regions():
     except AttributeError:          # while Blender enables the add-on, bpy.data is off limits ('_RestrictData'): groups come later
         ob = None
     if ob is not None:
-        names += [g.name for g in ob.vertex_groups]
+        names += [g.name for g in ob.vertex_groups if not g.name.startswith("crayon_")]   # (Crayon's own groups aren't body parts)
     return names
 
 
@@ -745,3 +745,14 @@ _register_card()
 core.TOOLS_RELOAD_HOOKS.append(_register_card)     # reloading the tools folder clears the tool list
 core.TICKERS.append(_refresh_card)
 core.OPS.update({"sr_analyse": analyse_steps, "sr_pick": pick_steps, "sr_apply": op_apply, "sr_cancel": op_cancel})
+
+
+def _on_unload():
+    if S:
+        try:
+            op_cancel()
+        except Exception:
+            S.clear()
+
+
+core.UNLOAD_HOOKS.append(_on_unload)
