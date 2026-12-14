@@ -1,4 +1,4 @@
-CRAYON MODE (FOR BLENDER)  -  version 3.8
+CRAYON MODE (FOR BLENDER)  -  version 3.9.1
 A browser page that mirrors Blender live and lets you shape your model with sliders and your own tools. Blender 2.82 or newer.
 
 INSTALL (once)
@@ -51,6 +51,22 @@ BODY COMPOSITION (v3.2) - works on any model
 5. "Apply to mesh" bakes the result (only works if no other shape keys exist).
 Notes: tested in Blender 5.3 headless only, not in 2.82. Extreme settings can still fold a few
 triangles (arm/torso, mouth). Relief amplitudes are first guesses; edit them per group in the table.
+
+NEW IN 3.9.1: Loading bars
+ * Long jobs show a bar at the top of the page: what is running, the percentage, the time so far and about how long is left, with a
+   Cancel button (what didn't run changes nothing). Shape Reduce's Analyse and preview report real progress; jobs that can't
+   report steps (symmetry Check / Snap / Rebuild, Load, Apply, weight jobs) show a moving bar so you know Blender is working.
+ * Shape Reduce runs in slices, so Blender and the page stay responsive while it works. A command sent while a long job runs says
+   it is busy instead of failing silently.
+
+NEW IN 3.9: Symmetry check and repair
+ * Symmetry panel > Check: pairs every point with its mirror; reports points with no partner (by body part), pairs slightly off
+   (and by how much), points near the middle that aren't exactly on it, and how many edges have a mirror edge. Also in the Terminal.
+ * Snap: average (each pair meets half-way), left to right, or right to left; points near the middle go exactly onto it.
+ * Rebuild right from left / left from right: the other side becomes an exact mirror in shape, topology and weights (left/right
+   groups swapped). Snap and Rebuild need no shape keys; Ctrl+Z undoes them. "Tolerance in mm" (0 = auto, 0.1% of the height).
+ * Shape Reduce: "Keep left and right matched" (on): every merge on one side is made on the mirrored pair too, so a symmetric part
+   stays symmetric. If some points have no partner it reduces normally and says so (run Check / Rebuild first).
 
 NEW IN 3.8: Detail map
  * A Detail map panel: mark which areas deserve the most detail (red) and the least (blue). Press "Place points" and click the mirror

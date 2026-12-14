@@ -20,6 +20,12 @@ button.primary{background:#3b5bdb;border-color:#4c6ef5}
 .btns{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
 #dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:#e03131;margin-right:6px}
 #dot.ok{background:#37b24d}
+#prog{margin:4px 0 2px;padding:4px 6px;background:#1b1d26;border:1px solid #3b5bdb;border-radius:6px}
+#prog .pbar{height:9px;background:#0f1117;border-radius:5px;overflow:hidden;margin:3px 0;position:relative}
+#progFill{height:100%;width:0;background:linear-gradient(90deg,#4c6ef5,#74c0fc);border-radius:5px;transition:width .25s}
+#progFill.busy{width:35% !important;position:absolute;animation:progslide 1.2s ease-in-out infinite}
+@keyframes progslide{0%{left:-35%}100%{left:100%}}
+#progCancel{padding:0 6px;font-size:11px;margin-left:6px}
 #dot.idle{background:#f2b632}
 #log{margin-top:10px;padding:8px;background:#1b1d22;border-radius:6px;min-height:34px;color:#adb5c7;white-space:pre-wrap}
 .hint{color:#8d94a5;font-size:12px;margin:4px 0}
@@ -50,6 +56,7 @@ table.meas td.d{color:#8d94a5;text-align:right;width:56px}
 <div id="help" style="display:none"></div></div>
 <div id="side">
 <div><span id="dot"></span><span id="stat">connecting...</span> <button id="loadBtn" title="Read the mesh selected in Blender (or the Deosin)" onclick="api('load',{})">Load</button> <button id="unloadBtn" onclick="api('unload',{})">Unload</button></div>
+<div id="prog" style="display:none"><div id="progHead"><b id="progLabel"></b> <span id="progPct"></span> <span id="progTime" class="hint"></span> <button id="progCancel" title="Stop it; what didn't run changes nothing">Cancel</button></div><div class="pbar"><div id="progFill"></div></div><div id="progText" class="hint"></div></div>
 <h3>Body shape</h3>
 <div class="hint">Sliders sit on top of your current mesh (shape keys named dz_*). 0 = your mesh as it is. They work on any humanoid rig whose bones Crayon Mode can match to body parts (Deosin, Mixamo, Rigify, Blender metarig, Unreal, Unity/VRM names); set any it misses under Rig bones.</div>
 <div class="btns"><button class="primary" id="bCreate">Create sliders from current mesh</button><button id="bReset">Reset</button><button id="bBake">Apply to mesh</button></div>
@@ -117,6 +124,11 @@ table.meas td.d{color:#8d94a5;text-align:right;width:56px}
 <div class="row"><label style="flex:0 0 170px">Tolerance in mm (0 = auto)</label><input id="symTol" class="txt" type="number" min="0" step="0.5" value="0"></div>
 <div class="btns"><button id="bSymLR">Copy left to right</button><button id="bSymRL">Copy right to left</button></div>
 <div class="hint" id="symStats"></div>
+<b>Check and repair the shape</b>
+<div class="hint">Check pairs every point with its mirror and lists what doesn't match. Snap moves paired points so the sides match. Rebuild replaces one side with a mirror of the other (shape, topology and weights). Snap and Rebuild need no shape keys; Ctrl+Z in Blender undoes them.</div>
+<div class="btns"><button id="bSymCheck">Check</button><button id="bSymAvg" title="Each pair meets half-way">Snap: average</button><button id="bSymSnapLR">Snap: left to right</button><button id="bSymSnapRL">Snap: right to left</button></div>
+<div class="btns"><button id="bSymRebR" title="Keep the left side; the right becomes its mirror">Rebuild right from left</button><button id="bSymRebL" title="Keep the right side; the left becomes its mirror">Rebuild left from right</button></div>
+<div class="hint" id="symRep"></div>
 </details>
 <h3>Surface textures</h3>
 <div class="hint">Scales, bumps and more on the faces you pick: select faces in Blender's Edit Mode, then press Add. Detail adds vertices only there; Scale is the size of one scale or bump.</div>
@@ -545,6 +557,13 @@ function mirrorW(to){const g=$('symGroup').value;
   if(!confirm('Copy '+(g?'"'+g+'"':'all')+' weights onto the '+to+' side? Ctrl+Z in Blender undoes it.'))return;
   api('sym_mirror_weights',{to,group:g,tol:+$('symTol').value||0})}
 $('bSymLR').onclick=()=>mirrorW('right');$('bSymRL').onclick=()=>mirrorW('left');
+const symTolV=()=>+$('symTol').value||0;
+$('bSymCheck').onclick=()=>api('sym_check',{tol:symTolV()});
+$('bSymAvg').onclick=()=>api('sym_snap',{mode:'average',tol:symTolV()});
+$('bSymSnapLR').onclick=()=>api('sym_snap',{mode:'left_to_right',tol:symTolV()});
+$('bSymSnapRL').onclick=()=>api('sym_snap',{mode:'right_to_left',tol:symTolV()});
+$('bSymRebR').onclick=()=>{if(confirm('Replace the RIGHT side with a mirror of the left? Ctrl+Z in Blender undoes it.'))api('sym_rebuild',{keep:'left',tol:symTolV()})};
+$('bSymRebL').onclick=()=>{if(confirm('Replace the LEFT side with a mirror of the right? Ctrl+Z in Blender undoes it.'))api('sym_rebuild',{keep:'right',tol:symTolV()})};
 // ---------------- surface textures
 let txSig='',txPatSig='',txPats={},txState=null;
 const SC_MIN=0.0005,SC_MAX=0.5;   // scale slider: 0.5 mm to 50 cm, on a log scale
@@ -692,6 +711,17 @@ function drawDetailMarks(M){ // a small cross at each point, drawn on top
   resetAttribs();gl.useProgram(pLine);gl.uniformMatrix4fv(gl.getUniformLocation(pLine,'mvp'),false,M);const a=gl.getAttribLocation(pLine,'p');
   const bb=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,bb);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(L),gl.STREAM_DRAW);gl.enableVertexAttribArray(a);gl.vertexAttribPointer(a,3,gl.FLOAT,false,0,0);
   gl.disable(gl.DEPTH_TEST);gl.uniform4f(gl.getUniformLocation(pLine,'col'),1,1,1,1);gl.drawArrays(gl.LINES,0,L.length/3);gl.enable(gl.DEPTH_TEST);gl.deleteBuffer(bb)}
+// ---------------- progress of long commands (Shape Reduce, symmetry, loading a mesh, ...)
+let progWas=false;
+$('progCancel').onclick=()=>fetch('/api/cancel?t='+TOKEN,{headers:H}).then(r=>r.json()).then(j=>log(j.message||'cancelling'));
+function fmtS(s){s=Math.max(0,Math.round(s));return s<60?s+' s':Math.floor(s/60)+' min '+(s%60)+' s'}
+function renderProgress(p){
+  const box=$('prog');if(!p||!p.on){if(progWas){box.style.display='none';progWas=false}return}
+  progWas=true;box.style.display='';$('progLabel').textContent=p.label||'working';$('progText').textContent=p.text||'';
+  const f=$('progFill');
+  if(p.frac==null){f.classList.add('busy');$('progPct').textContent='';$('progTime').textContent=fmtS(p.elapsed||0)}
+  else{f.classList.remove('busy');f.style.width=(p.frac*100).toFixed(1)+'%';$('progPct').textContent=Math.round(p.frac*100)+'%';
+    const left=p.frac>0.03?(p.elapsed||0)*(1-p.frac)/p.frac:null;$('progTime').textContent=fmtS(p.elapsed||0)+(left!=null?', about '+fmtS(left)+' left':'')}}
 // ---------------- Terminal: what Blender and this page report (errors, slow steps, loads, connection)
 const termEl=$('term');let termSeen=0,termOnceSet=new Set(),downSince=0,lastOk=0,pageBad=new Set();
 const TERM_COL={error:'#ff6b6b',slow:'#ffd43b',page:'#ff922b',file:'#74c0fc',ok:'#8ce99a',info:'#c1c7d6',conn:'#ff922b'};
@@ -728,13 +758,14 @@ async function poll(){
   if(r.status===403){$('dot').className='';$('stat').textContent='This page is from an older start of Crayon Mode: open it again from Blender';
     termOnce('conn','Blender refused this page (403): Crayon Mode was restarted with a new address. Open the page again from Blender: Sidebar > Crayon > Open the page');
     setTimeout(poll,2000);return}
+  try{renderProgress(s.progress)}catch(e){}
   const bad=[];
   const R=(name,f)=>{try{f()}catch(e){bad.push(name);if(!pageBad.has(name)){pageBad.add(name);termAdd('page','the '+name+' panel failed: '+e.message+whereOf(e))}}};
   bones=s.bones||[];bbox=s.bbox||[-1,-1,-1,1,1,1];const x=s.extra||{};
   R('body shape',()=>renderSliders(s.sliders||[],s.groups||[],s.pivots||{}));R('tools',()=>renderTools(s.tools||[]));
   if(x.pose)R('pose tester',()=>renderPose(x.pose,s.overlay_bone,s.overlay,x.weights));R('overlay groups',()=>renderOvGroups(s.groups||[]));
   if(s.extra){R('body composition',()=>renderComp(x.comp,s.groups||[]));R('presets',()=>renderPresets(x.presets));R('tape measure',()=>renderMeasure(x.measure));
-    R('my poses',()=>renderPoselib(x.poselib));R('symmetry',()=>renderSym(x.symmetry,s.groups||[]));R('textures',()=>renderTexture(x.texture));R('rig bones',()=>renderRig(x.rigmap));R('detail map',()=>renderDetail(x.detail))}
+    R('my poses',()=>renderPoselib(x.poselib));R('symmetry',()=>renderSym(x.symmetry,s.groups||[]));R('textures',()=>renderTexture(x.texture));R('rig bones',()=>renderRig(x.rigmap));R('detail map',()=>renderDetail(x.detail));R('symmetry repair',()=>{const r=x.symrepair;$('symRep').textContent=r&&r.text?('Last check: '+r.text):''})}
   pageBad.forEach(n=>{if(!bad.includes(n))pageBad.delete(n)});
   $('dot').className=s.status==='ok'?'ok':(s.loaded===false?'idle':'');
   $('stat').textContent=(s.status==='ok'?('Connected: '+(s.target||'')):s.status)+(bad.length?'  (page problem in: '+bad.join(', ')+'; see Terminal)':'');
@@ -742,6 +773,6 @@ async function poll(){
   try{
     if(s.version!==lastVersion){const first=lastVersion<0;lastVersion=s.version;const have=lastMesh&&lastMesh.topo!=null?'&topo='+lastMesh.topo:'';const mr=await fetch('/api/mesh?t='+TOKEN+have,{headers:H});setMesh(await mr.arrayBuffer(),mr.headers.get('X-Topo'),mr.headers.get('X-Same-Topo')==='1');if(first)fit();draw()}
   }catch(e){termOnce('page','the mirror could not show the mesh: '+e.message+whereOf(e))}
-  setTimeout(poll,animFast?50:250)}
+  setTimeout(poll,(animFast||(s.progress&&s.progress.on))?150:250)}
 poll();draw();
 </script></body></html>

@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Crayon Mode (For Blender)",
     "author": "Dom + Claude",
-    "version": (3, 8, 0),
+    "version": (3, 9, 1),
     "blender": (2, 80, 0),
     "location": "3D Viewport > Sidebar (N) > Crayon",
     "description": "Browser page that mirrors Blender and runs your own tools (body sliders for the Deosin)",
@@ -29,6 +29,7 @@ from . import poselib  # noqa: F401  (my poses and baking to actions)
 from . import preview  # noqa: F401  (picture view: the mirror drawn as a PNG)
 from . import texture  # noqa: F401  (surface textures: scales, bumps and your own patterns on selected faces)
 from . import detailmap  # noqa: F401  (detail map: detail points, heat map, the crayon_detail group)
+from . import symrepair  # noqa: F401  (symmetry check, snap and rebuild)
 from . import shapereduce  # noqa: F401  (Shape Reduce: fewer vertices in one part, keeping its shape)
 from . import texture_ui  # (the same textures from Blender's sidebar and Edit Mode's Face menu)
 
