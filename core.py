@@ -24,7 +24,7 @@ except ImportError:                                  # (Python older than 3.7)
     class ThreadingHTTPServer(ThreadingMixIn, HTTPServer):
         daemon_threads = True
 
-VERSION = "crayon_v3_9"
+VERSION = "crayon_v3_10"
 HOST = "127.0.0.1"
 PORT = 8765
 BODY_NAME = "Deosin_Body"
@@ -211,6 +211,17 @@ def on_depsgraph(scene, depsgraph=None):
     except Exception:
         EVENTS["n"] += 1
         _WT["dirty"] = True
+
+
+def _suggest():
+    """the mesh Load would take now (shown on the page's Load button)"""
+    try:
+        act = bpy.context.view_layer.objects.active
+        if act is not None and act.type == "MESH":
+            return act.name
+        return BODY_NAME if bpy.data.objects.get(BODY_NAME) else ""
+    except Exception:
+        return ""
 
 
 def load(name=None):
@@ -844,7 +855,7 @@ class Link:
                 sl.append(d)
             self.state_body = json.dumps({"version": CACHE.version, "topo": getattr(CACHE, "topo_version", 0), "status": CACHE.status,
                                           "bones": CACHE.bones, "bbox": CACHE.bbox, "sliders": sl, "groups": CACHE.groups, "pivots": CACHE.pivots,
-                                          "tools": tools, "link": VERSION, "loaded": LOADED["on"], "log_id": LOG_N[0], "target": TARGET["name"] if LOADED["on"] else "", "overlay": OVERLAY["mode"], "overlay_bone": OVERLAY["bone"], "extra": extra})
+                                          "tools": tools, "link": VERSION, "loaded": LOADED["on"], "log_id": LOG_N[0], "suggest": _suggest(), "target": TARGET["name"] if LOADED["on"] else "", "overlay": OVERLAY["mode"], "overlay_bone": OVERLAY["bone"], "extra": extra})
         except Exception as ex:
             traceback.print_exc()
             self.state_body = json.dumps({"version": CACHE.version, "status": "error: %s" % ex, "extra": {}})

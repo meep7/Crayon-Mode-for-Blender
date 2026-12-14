@@ -1,7 +1,7 @@
 schema_version = "1.0.0"
 
 id = "crayon_mode"
-version = "3.9.1"
+version = "3.10.0"
 name = "Crayon Mode (For Blender)"
 tagline = "Browser page that mirrors Blender and runs your own tools"
 maintainer = "Dom"

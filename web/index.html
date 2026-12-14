@@ -20,6 +20,7 @@ button.primary{background:#3b5bdb;border-color:#4c6ef5}
 .btns{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
 #dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:#e03131;margin-right:6px}
 #dot.ok{background:#37b24d}
+#term.probonly div:not(.prob){display:none}
 #prog{margin:4px 0 2px;padding:4px 6px;background:#1b1d26;border:1px solid #3b5bdb;border-radius:6px}
 #prog .pbar{height:9px;background:#0f1117;border-radius:5px;overflow:hidden;margin:3px 0;position:relative}
 #progFill{height:100%;width:0;background:linear-gradient(90deg,#4c6ef5,#74c0fc);border-radius:5px;transition:width .25s}
@@ -56,7 +57,7 @@ table.meas td.d{color:#8d94a5;text-align:right;width:56px}
 <div id="help" style="display:none"></div></div>
 <div id="side">
 <div><span id="dot"></span><span id="stat">connecting...</span> <button id="loadBtn" title="Read the mesh selected in Blender (or the Deosin)" onclick="api('load',{})">Load</button> <button id="unloadBtn" onclick="api('unload',{})">Unload</button></div>
-<div id="prog" style="display:none"><div id="progHead"><b id="progLabel"></b> <span id="progPct"></span> <span id="progTime" class="hint"></span> <button id="progCancel" title="Stop it; what didn't run changes nothing">Cancel</button></div><div class="pbar"><div id="progFill"></div></div><div id="progText" class="hint"></div></div>
+<div id="prog" style="display:none"><div id="progHead"><b id="progLabel"></b> <span id="progPct"></span> <span id="progTime" class="hint"></span> <button id="progCancel" title="Stop it (Esc); what didn't run changes nothing">Cancel</button></div><div class="pbar"><div id="progFill"></div></div><div id="progText" class="hint"></div></div>
 <h3>Body shape</h3>
 <div class="hint">Sliders sit on top of your current mesh (shape keys named dz_*). 0 = your mesh as it is. They work on any humanoid rig whose bones Crayon Mode can match to body parts (Deosin, Mixamo, Rigify, Blender metarig, Unreal, Unity/VRM names); set any it misses under Rig bones.</div>
 <div class="btns"><button class="primary" id="bCreate">Create sliders from current mesh</button><button id="bReset">Reset</button><button id="bBake">Apply to mesh</button></div>
@@ -153,7 +154,7 @@ table.meas td.d{color:#8d94a5;text-align:right;width:56px}
 <details id="termBox" open><summary><b>Terminal</b> <span class="hint">problems: <span id="termCount">0</span></span></summary>
 <div class="hint">What Crayon Mode and this page report: errors (red), slow steps that keep Blender busy (yellow), page problems and connection (orange), loads and files (blue), command results (green).</div>
 <div id="term" style="font:11px/1.35 Consolas,monospace;background:#0f1117;color:#c1c7d6;height:200px;overflow:auto;padding:6px;border-radius:6px;white-space:pre-wrap"></div>
-<div class="btns"><button onclick="$('term').innerHTML='';$('termCount').textContent='0'">Clear</button><button onclick="navigator.clipboard.writeText($('term').innerText);log('Terminal copied')">Copy all</button></div>
+<div class="btns"><label style="font-size:12px;margin-right:8px"><input type="checkbox" id="termProb" onchange="$('term').classList.toggle('probonly',this.checked)"> Problems only</label><button onclick="$('term').innerHTML='';$('termCount').textContent='0'">Clear</button><button onclick="navigator.clipboard.writeText($('term').innerText);log('Terminal copied')">Copy all</button></div>
 </details>
 <div id="log" style="position:sticky;top:0;z-index:5;background:#1b1d26;color:#ffd479;padding:2px 6px;min-height:0"></div>
 </div>
@@ -406,7 +407,9 @@ function renderTools(list){
       else if(p.type==='button'){const bt=document.createElement('button');bt.textContent=p.label||p.name;bt.onclick=()=>{vals[p.name]=true;run().then(()=>{vals[p.name]=false})};d.appendChild(bt)}
       else{vals[p.name]=p.default;const isI=p.type==='int';slider(d,'t_'+t.id+'_'+p.name,p.label||p.name,p.min,p.max,isI?1:(p.step||0.01),p.default,v=>{vals[p.name]=v;if(p.live){if(run.t)return;run.t=setTimeout(()=>{run.t=null;run()},80)}},isI?0:2)}
     });
-    const rb=document.createElement('button');rb.className='primary';rb.textContent='Run';rb.onclick=run;d.appendChild(rb);box.appendChild(d)})}
+    const rb=document.createElement('button');rb.className='primary';rb.textContent='Run';rb.onclick=run;d.appendChild(rb);
+    if(t.id==='shape_reduce'){const c=document.createElement('div');c.id='srChart';d.appendChild(c);srSig=''}
+    box.appendChild(d)})}
 $('bCreate').onclick=()=>api('create_sliders');$('bReset').onclick=()=>api('reset');
 $('bBake').onclick=()=>{if(confirm('Apply the sliders (and any surface textures) to the mesh? Their shape keys are removed afterwards.'))api('bake')};
 $('bReload').onclick=()=>api('reload_tools');
@@ -711,12 +714,36 @@ function drawDetailMarks(M){ // a small cross at each point, drawn on top
   resetAttribs();gl.useProgram(pLine);gl.uniformMatrix4fv(gl.getUniformLocation(pLine,'mvp'),false,M);const a=gl.getAttribLocation(pLine,'p');
   const bb=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,bb);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(L),gl.STREAM_DRAW);gl.enableVertexAttribArray(a);gl.vertexAttribPointer(a,3,gl.FLOAT,false,0,0);
   gl.disable(gl.DEPTH_TEST);gl.uniform4f(gl.getUniformLocation(pLine,'col'),1,1,1,1);gl.drawArrays(gl.LINES,0,L.length/3);gl.enable(gl.DEPTH_TEST);gl.deleteBuffer(bb)}
+// ---------------- Shape Reduce: the faces-vs-similarity curve; click it to preview that point
+let srSig='';
+function renderSR(r){const box=$('srChart');if(!box)return;
+  if(!r||!r.on){if(srSig!=='off'){srSig='off';box.innerHTML='<div class="hint">Analyse to see the curve: faces left (across) against similarity (up). Click it to preview a point.</div>'}return}
+  const sig=JSON.stringify(r);if(sig===srSig)return;srSig=sig;
+  const W=300,Hh=150,L=34,B=20,rows=r.rows,f0=rows[0][0],fmin=rows[rows.length-1][0];
+  const lowest=Math.min(...rows.map(x=>x[1]),...(r.detail?rows.map(x=>x[2]):[]));   // scale to the curve itself, so it isn't squashed at the top
+  const smin=Math.max(0,Math.min(0.999,lowest-(1-lowest)*0.15));
+  const X=f=>L+(W-L-6)*(f0-f)/Math.max(f0-fmin,1),Y=s=>6+(Hh-B-6)*(1-(s-smin)/Math.max(1-smin,1e-6));
+  let svg='<svg viewBox="0 0 '+W+' '+Hh+'" style="width:100%;max-width:340px;background:#0f1117;border-radius:6px;cursor:crosshair">';
+  const levels=[1,0.999,0.998,0.995,0.99,0.98,0.95,0.9,0.8,0.7,0.5].filter(s=>s>=smin).slice(0,6);
+  levels.forEach(s=>{const lab=(s*100).toFixed(s>=0.99&&s<1?1:0)+'%';svg+='<line x1="'+L+'" x2="'+(W-6)+'" y1="'+Y(s)+'" y2="'+Y(s)+'" stroke="#2b3040" stroke-dasharray="3 3"/><text x="2" y="'+(Y(s)+3)+'" fill="#7d8597" font-size="9">'+lab+'</text>'});
+  svg+='<polyline fill="none" stroke="#74c0fc" stroke-width="2" points="'+rows.map(x=>X(x[0]).toFixed(1)+','+Y(x[1]).toFixed(1)).join(' ')+'"/>';
+  if(r.detail)svg+='<polyline fill="none" stroke="#7d8597" stroke-width="1" stroke-dasharray="2 2" points="'+rows.map(x=>X(x[0]).toFixed(1)+','+Y(x[2]).toFixed(1)).join(' ')+'"/>';
+  if(r.bend!=null){const b=rows[r.bend];svg+='<circle cx="'+X(b[0])+'" cy="'+Y(b[1])+'" r="4" fill="#ffd43b"><title>best trade</title></circle>'}
+  const pk=rows[r.picked||0];svg+='<circle cx="'+X(pk[0])+'" cy="'+Y(pk[1])+'" r="5" fill="none" stroke="#ff6b6b" stroke-width="2"/>';
+  svg+='<text x="'+L+'" y="'+(Hh-5)+'" fill="#7d8597" font-size="9">'+f0.toLocaleString()+' faces</text><text x="'+(W-6)+'" y="'+(Hh-5)+'" fill="#7d8597" font-size="9" text-anchor="end">'+fmin.toLocaleString()+'</text></svg>';
+  box.innerHTML=svg+'<div class="hint">'+(r.region||'')+': yellow = best trade, red ring = your preview'+(r.detail?', dashed = plain similarity (blue is weighted by the detail map)':'')+'. Click the curve to preview that point.</div>';
+  box.querySelector('svg').onclick=e=>{const bb=e.currentTarget.getBoundingClientRect();const fx=(e.clientX-bb.left)/bb.width*W;
+    let best=0,bd=1e9;rows.forEach((x,i)=>{const dd=Math.abs(X(x[0])-fx);if(dd<bd){bd=dd;best=i}});api('sr_pick',{faces:rows[best][0]})}}
 // ---------------- progress of long commands (Shape Reduce, symmetry, loading a mesh, ...)
 let progWas=false;
 $('progCancel').onclick=()=>fetch('/api/cancel?t='+TOKEN,{headers:H}).then(r=>r.json()).then(j=>log(j.message||'cancelling'));
 function fmtS(s){s=Math.max(0,Math.round(s));return s<60?s+' s':Math.floor(s/60)+' min '+(s%60)+' s'}
+const baseTitle=document.title;let progDoneAt=0;
+window.addEventListener('keydown',e=>{if(e.key==='Escape'&&progWas){$('progCancel').click();e.preventDefault()}},true);
 function renderProgress(p){
-  const box=$('prog');if(!p||!p.on){if(progWas){box.style.display='none';progWas=false}return}
+  const box=$('prog');if(!p||!p.on){if(progWas){box.style.display='none';progWas=false;document.title='Done - '+baseTitle;progDoneAt=Date.now()}
+    else if(progDoneAt&&Date.now()-progDoneAt>4000){document.title=baseTitle;progDoneAt=0}return}
+  document.title=(p.frac!=null?Math.round(p.frac*100)+'% ':'')+(p.label||'working')+' - '+baseTitle;
   progWas=true;box.style.display='';$('progLabel').textContent=p.label||'working';$('progText').textContent=p.text||'';
   const f=$('progFill');
   if(p.frac==null){f.classList.add('busy');$('progPct').textContent='';$('progTime').textContent=fmtS(p.elapsed||0)}
@@ -727,7 +754,7 @@ const termEl=$('term');let termSeen=0,termOnceSet=new Set(),downSince=0,lastOk=0
 const TERM_COL={error:'#ff6b6b',slow:'#ffd43b',page:'#ff922b',file:'#74c0fc',ok:'#8ce99a',info:'#c1c7d6',conn:'#ff922b'};
 function termAdd(kind,text,clock){
   const d=document.createElement('div');const t=clock||new Date().toTimeString().slice(0,8);
-  d.textContent=t+'  '+kind.padEnd(5)+' '+text;d.style.color=TERM_COL[kind]||'#c1c7d6';
+  d.textContent=t+'  '+kind.padEnd(5)+' '+text;d.style.color=TERM_COL[kind]||'#c1c7d6';if(kind==='error'||kind==='page'||kind==='conn'||kind==='slow')d.className='prob';
   const atEnd=termEl.scrollTop+termEl.clientHeight>=termEl.scrollHeight-4;termEl.appendChild(d);
   while(termEl.childNodes.length>600)termEl.removeChild(termEl.firstChild);
   if(atEnd)termEl.scrollTop=termEl.scrollHeight;
@@ -765,9 +792,11 @@ async function poll(){
   R('body shape',()=>renderSliders(s.sliders||[],s.groups||[],s.pivots||{}));R('tools',()=>renderTools(s.tools||[]));
   if(x.pose)R('pose tester',()=>renderPose(x.pose,s.overlay_bone,s.overlay,x.weights));R('overlay groups',()=>renderOvGroups(s.groups||[]));
   if(s.extra){R('body composition',()=>renderComp(x.comp,s.groups||[]));R('presets',()=>renderPresets(x.presets));R('tape measure',()=>renderMeasure(x.measure));
-    R('my poses',()=>renderPoselib(x.poselib));R('symmetry',()=>renderSym(x.symmetry,s.groups||[]));R('textures',()=>renderTexture(x.texture));R('rig bones',()=>renderRig(x.rigmap));R('detail map',()=>renderDetail(x.detail));R('symmetry repair',()=>{const r=x.symrepair;$('symRep').textContent=r&&r.text?('Last check: '+r.text):''})}
+    R('my poses',()=>renderPoselib(x.poselib));R('symmetry',()=>renderSym(x.symmetry,s.groups||[]));R('textures',()=>renderTexture(x.texture));R('rig bones',()=>renderRig(x.rigmap));R('detail map',()=>renderDetail(x.detail));R('shape reduce chart',()=>renderSR(x.sreduce));R('symmetry repair',()=>{const r=x.symrepair;$('symRep').textContent=r&&r.text?('Last check: '+r.text):''})}
   pageBad.forEach(n=>{if(!bad.includes(n))pageBad.delete(n)});
   $('dot').className=s.status==='ok'?'ok':(s.loaded===false?'idle':'');
+  {const lb=$('loadBtn'),want=s.suggest||'';lb.textContent=(s.loaded&&want&&want===s.target)?'Reload':('Load'+(want?' '+want:''));
+   lb.title=want?'Read '+want+' (the mesh selected in Blender)':'Select a mesh in Blender first'}
   $('stat').textContent=(s.status==='ok'?('Connected: '+(s.target||'')):s.status)+(bad.length?'  (page problem in: '+bad.join(', ')+'; see Terminal)':'');
   termFetch(s.log_id||0);
   try{
