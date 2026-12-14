@@ -123,6 +123,11 @@ def _simplify(co, tris, locked, border_edges, mfac=None, mp=None, ax=0):
     for v in vt:
         Q.setdefault(v, np.zeros((4, 4)))
 
+    def qcost(q, x):                                    # x^T Q x for the point (x, 1), without building 4-vectors
+        a, b, c = float(x[0]), float(x[1]), float(x[2])
+        return (q[0, 0] * a * a + q[1, 1] * b * b + q[2, 2] * c * c + 2.0 * (q[0, 1] * a * b + q[0, 2] * a * c + q[1, 2] * b * c)
+                + 2.0 * (q[0, 3] * a + q[1, 3] * b + q[2, 3] * c) + q[3, 3])
+
     def best(u, v):
         if u in on_border and v in on_border and (min(u, v), max(u, v)) not in border_edges:
             return None             # two outline points across the surface: would cut the outline short
@@ -132,17 +137,21 @@ def _simplify(co, tris, locked, border_edges, mfac=None, mp=None, ax=0):
         elif v in on_border and u not in on_border:
             cands = [co[v]]
         else:
-            cands = [co[u], co[v], (co[u] + co[v]) * 0.5]
-            A = q.copy()
-            A[3] = (0, 0, 0, 1)
-            if abs(np.linalg.det(A)) > 1e-12:
-                x = np.linalg.solve(A, (0, 0, 0, 1))[:3]
-                if np.linalg.norm(x - (co[u] + co[v]) * 0.5) < 2.0 * np.linalg.norm(co[u] - co[v]):
+            mid = (co[u] + co[v]) * 0.5
+            cands = [co[u], co[v], mid]
+            A = q[:3, :3]
+            det = float(np.linalg.det(A))
+            if abs(det) > 1e-12:
+                x = np.linalg.solve(A, -q[:3, 3])
+                dx = x - mid
+                du = co[u] - co[v]
+                if float(dx @ dx) < 4.0 * float(du @ du):
                     cands.append(x)
-        costs = [float(np.append(x, 1) @ q @ np.append(x, 1)) for x in cands]
-        i = int(np.argmin(costs))
+        costs = [qcost(q, x) for x in cands]
+        i = min(range(len(costs)), key=costs.__getitem__)
         return max(costs[i], 0.0), np.array(cands[i])
 
+    cl = [tuple(map(float, p)) for p in co]     # the same positions as plain floats (fast to read in ok())
     heap = []
     stamp = {}
 
@@ -175,15 +184,22 @@ def _simplify(co, tris, locked, border_edges, mfac=None, mp=None, ax=0):
         nv = {w for t in vt[v] for w in T[t]} - {v}
         if len(nu & nv) != len(shared):       # link condition: merging would pinch the surface
             return False
+        xx, xy, xz = float(x[0]), float(x[1]), float(x[2])
         for w in (u, v):
             for t in vt[w] - shared:
                 tri = T[t]
-                old = co[tri]
-                new = old.copy()
-                new[tri.index(w)] = x
-                n0 = np.cross(old[1] - old[0], old[2] - old[0])
-                n1 = np.cross(new[1] - new[0], new[2] - new[0])
-                if n1.dot(n0) <= 0.2 * np.linalg.norm(n0) * np.linalg.norm(n1) or np.linalg.norm(n1) < 1e-14:
+                i = tri.index(w)
+                p = [cl[tri[0]], cl[tri[1]], cl[tri[2]]]
+                ax_, ay_, az_ = p[0]; bx_, by_, bz_ = p[1]; cx_, cy_, cz_ = p[2]
+                n0 = ((by_ - ay_) * (cz_ - az_) - (bz_ - az_) * (cy_ - ay_), (bz_ - az_) * (cx_ - ax_) - (bx_ - ax_) * (cz_ - az_),
+                      (bx_ - ax_) * (cy_ - ay_) - (by_ - ay_) * (cx_ - ax_))
+                p[i] = (xx, xy, xz)
+                ax_, ay_, az_ = p[0]; bx_, by_, bz_ = p[1]; cx_, cy_, cz_ = p[2]
+                n1 = ((by_ - ay_) * (cz_ - az_) - (bz_ - az_) * (cy_ - ay_), (bz_ - az_) * (cx_ - ax_) - (bx_ - ax_) * (cz_ - az_),
+                      (bx_ - ax_) * (cy_ - ay_) - (by_ - ay_) * (cx_ - ax_))
+                l0 = (n0[0] * n0[0] + n0[1] * n0[1] + n0[2] * n0[2]) ** 0.5
+                l1 = (n1[0] * n1[0] + n1[1] * n1[1] + n1[2] * n1[2]) ** 0.5
+                if l1 < 1e-14 or n0[0] * n1[0] + n0[1] * n1[1] + n0[2] * n1[2] <= 0.2 * l0 * l1:
                     return False             # the triangle would flip or fold
         return True
 
@@ -202,6 +218,7 @@ def _simplify(co, tris, locked, border_edges, mfac=None, mp=None, ax=0):
         vt[keep] = {t for t in vt[keep] if alive[t]}
         del vt[gone]
         co[keep] = x
+        cl[keep] = (float(x[0]), float(x[1]), float(x[2]))
         Q[keep] = Q[keep] + Q[gone]
         if gone in on_border:
             on_border.add(keep)
@@ -303,29 +320,41 @@ def _replay_positions(co, tris, merges, k):
     return co, out
 
 
-def _deviation(co0, tris0, co1, tris1, verts0, mfac=None):
+def _deviation(co0, tris0, co1, tris1, verts0, mfac=None, pre=None):
     """worst and average distance between the original part and the reduced one (both ways). With a detail map (mfac = allowed
     movement per vertex, as a multiple of the margin) each distance is divided by the allowed movement where it is measured.
-    Returns (worst, average, plain worst)."""
+    Returns (worst, average, plain worst). `pre` holds what doesn't change between checkpoints (see _deviation_pre)."""
+    pre = pre or _deviation_pre(co0, tris0, verts0, mfac)
+    b0 = pre["b0"]
     used1 = sorted({v for t in tris1 for v in t})
-    b0 = BVHTree.FromPolygons([tuple(p) for p in co0], [tuple(t) for t in tris0])
-    b1 = BVHTree.FromPolygons([tuple(p) for p in co1], [tuple(t) for t in tris1])
-    d, m = [], []
-    for v in verts0:                                    # original points to the reduced surface
-        hit = b1.find_nearest(co0[v])
-        d.append(hit[3] if hit[0] is not None else 0.0)
-        m.append(mfac[v] if mfac is not None else 1.0)
-    for t in tris0:                                     # original triangle centres too (catches bumps between points)
-        hit = b1.find_nearest(co0[list(t)].mean(axis=0))
-        d.append(hit[3] if hit[0] is not None else 0.0)
-        m.append(float(np.mean(mfac[list(t)])) if mfac is not None else 1.0)
-    for v in used1:                                     # reduced points back to the original surface
-        hit = b0.find_nearest(co1[v])
-        d.append(hit[3] if hit[0] is not None else 0.0)
-        m.append(float(np.mean(mfac[list(tris0[hit[2]])])) if (mfac is not None and hit[0] is not None) else 1.0)
-    d = np.array(d)
-    w = d / np.array(m)
+    b1 = BVHTree.FromPolygons(co1.tolist(), [tuple(t) for t in tris1])
+    fn1 = b1.find_nearest
+    d1 = [fn1(p) for p in pre["probe"]]                 # original points and triangle centres to the reduced surface
+    da = np.fromiter(((h[3] if h[0] is not None else 0.0) for h in d1), dtype=float, count=len(d1))
+    fn0 = b0.find_nearest
+    h0 = [fn0(p) for p in co1[used1].tolist()]          # reduced points back to the original surface
+    db = np.fromiter(((h[3] if h[0] is not None else 0.0) for h in h0), dtype=float, count=len(h0))
+    if mfac is None:
+        d = np.concatenate([da, db])
+        return float(d.max()) if len(d) else 0.0, float(d.mean()) if len(d) else 0.0, float(d.max()) if len(d) else 0.0
+    tri_m = pre["tri_m"]
+    mb = np.fromiter(((tri_m[h[2]] if h[0] is not None else 1.0) for h in h0), dtype=float, count=len(h0))
+    d = np.concatenate([da, db])
+    w = d / np.concatenate([pre["probe_m"], mb])
     return float(w.max()), float(w.mean()), float(d.max())
+
+
+def _deviation_pre(co0, tris0, verts0, mfac):
+    """the original part's surface, the points measured from it, and the allowed movement at each (built once per analysis)"""
+    T0 = np.asarray(tris0, dtype=np.int64)
+    cent = co0[T0].mean(axis=1)
+    probe = np.concatenate([co0[np.asarray(verts0, dtype=np.int64)], cent])
+    out = {"b0": BVHTree.FromPolygons(co0.tolist(), [tuple(t) for t in tris0]), "probe": probe.tolist()}
+    if mfac is not None:
+        tri_m = mfac[T0].mean(axis=1)
+        out["tri_m"] = tri_m.tolist()
+        out["probe_m"] = np.concatenate([mfac[np.asarray(verts0, dtype=np.int64)], tri_m])
+    return out
 
 
 # ------------------------------------------------------------------ commands
@@ -342,29 +371,51 @@ def _replay_mesh(ob, k):
 
 
 def _replay_steps(ob, k):
-    """put the original back, then apply the first k merges to it in Blender (weights carried over), in slices"""
+    """put the original back, then apply the first k merges to it in Blender (weights carried over).
+    The merges are worked out first (which points end up together, where, and the average of their weights), then welded in one go:
+    one weld per merge took 88 s on the whole Deosin."""
     me = ob.data
+    yield 0.0, "building the preview: reading the mesh..."
     bm, _tag = _triangulated(S["orig"], S["faces"])
     dl = bm.verts.layers.deform.active
     vs = list(bm.verts)
-    size = {}
+    parent = {}
+    pos = {}
     for n_done, (keep, gone, x) in enumerate(S["merges"][:k]):
-        if n_done % 400 == 0:
-            yield n_done / max(k, 1), "building the preview: %s of %s merges" % (format(n_done, ","), format(k, ","))
-        vk, vg = vs[keep], vs[gone]
-        if dl is not None:
-            nk, ng = size.get(keep, 1), size.get(gone, 1)
-            wk, wg = vk[dl], vg[dl]
-            mix = {g: w * nk for g, w in wk.items()}
-            for g, w in wg.items():
-                mix[g] = mix.get(g, 0.0) + w * ng
-            for g in list(wk.keys()):
-                del wk[g]
+        parent[gone] = keep
+        pos[keep] = x
+    def root(i):
+        r = i
+        while r in parent:
+            r = parent[r]
+        while i in parent and parent[i] != r:          # shorten the path for next time
+            parent[i], i = r, parent[i]
+        return r
+    members = {}
+    for g in parent:
+        members.setdefault(root(g), []).append(g)
+    for r, ms in members.items():
+        if r not in ms:
+            ms.append(r)
+    yield 0.4, "building the preview: carrying weights over (%s groups of points)..." % format(len(members), ",")
+    if dl is not None:
+        for r, ms in members.items():                   # the merged point gets the average of its points' weights
+            mix = {}
+            for m in ms:
+                for g, w in vs[m][dl].items():
+                    mix[g] = mix.get(g, 0.0) + w
+            d = vs[r][dl]
+            for g in list(d.keys()):
+                del d[g]
+            n = float(len(ms))
             for g, w in mix.items():
-                wk[g] = w / (nk + ng)
-            size[keep] = nk + ng
-        bmesh.ops.weld_verts(bm, targetmap={vg: vk})
-        vk.co = x
+                d[g] = w / n
+    yield 0.7, "building the preview: welding %s points..." % format(len(parent), ",")
+    tm = {vs[g]: vs[root(g)] for g in parent}
+    for r in members:
+        vs[r].co = pos.get(r, vs[r].co)
+    if tm:
+        bmesh.ops.weld_verts(bm, targetmap=tm)
     bm.to_mesh(me)
     bm.free()
     me.update()
@@ -487,13 +538,29 @@ def analyse_steps(p):
     merges, checks = yield from _simplify(co_s, tris, locked, set(border_edges), mfac, mp, ax)
     verts0 = sorted(in_region)
     curve = []
+    pre = _deviation_pre(co, tris, verts0, mfac)
+    T0 = np.asarray(tris, dtype=np.int64)
+    rp = np.arange(len(co))                                 # merges applied so far, kept from one checkpoint to the next
+    co_r = co.copy()
+    done = 0
     for ci, (k, nf) in enumerate(checks):
         yield 0.65 + 0.35 * ci / max(len(checks), 1), "measuring similarity: checkpoint %d of %d" % (ci + 1, len(checks))
         if k == 0:
             curve.append((0, nf, 1.0, 0.0, 0.0, 1.0))
             continue
-        co1, tris1 = _replay_positions(co, tris, merges, k)
-        worst, avg, plain = _deviation(co, tris, co1, tris1, verts0, mfac)
+        for keep, gone, x in merges[done:k]:
+            rp[gone] = keep
+            co_r[keep] = x
+        done = k
+        while True:                                          # every point straight to the point it ended up in
+            nxt = rp[rp]
+            if np.array_equal(nxt, rp):
+                break
+            rp = nxt
+        T1 = rp[T0]
+        live = (T1[:, 0] != T1[:, 1]) & (T1[:, 1] != T1[:, 2]) & (T1[:, 0] != T1[:, 2])
+        co1, tris1 = co_r, T1[live].tolist()
+        worst, avg, plain = _deviation(co, tris, co1, tris1, verts0, mfac, pre)
         curve.append((k, nf, 1.0 - worst / diag, worst / diag, avg / diag, 1.0 - plain / diag))
     orig = me.copy()
     orig.use_fake_user = False
@@ -656,6 +723,16 @@ def _refresh_card():
         opts = _regions()
         if t["params"][0]["options"] != opts:
             t["params"][0]["options"] = opts
+
+
+def _sr_state():
+    if not S:
+        return {"on": False}
+    rows = [[int(r[1]), round(float(r[2]), 5), round(float(r[5]), 5)] for r in S["curve"]]
+    return {"on": True, "rows": rows, "picked": S.get("picked", 0), "bend": S.get("bend"), "region": S.get("region"), "detail": bool(S.get("detail"))}
+
+
+core.EXTRA_STATE["sreduce"] = _sr_state
 
 
 def _register_card():

@@ -45,6 +45,19 @@ def browse():
                     out.setdefault("bar", []).append((vis, pg.inner_text("#progPct") if vis else "", pg.inner_text("#progText") if vis else "",
                                                       pg.inner_text("#stat")))
                     time.sleep(0.3)
+            if step[0] == "shot":                   # a screenshot of the side panel part (for a person to look at)
+                try:
+                    el = pg.query_selector(step[2])
+                    el.scroll_into_view_if_needed()
+                    el.screenshot(path=os.path.join(os.environ.get("SHOTS", tempfile.gettempdir()), step[3]))
+                except Exception as ex:
+                    out["errors"].append("console warning: screenshot %s failed: %s" % (step[3], ex))
+            if step[0] == "srclick":                # click the middle of the Shape Reduce chart
+                el = pg.query_selector("#srChart svg")
+                out["chart"] = el is not None
+                if el:
+                    bb = el.bounding_box()
+                    pg.mouse.click(bb["x"] + bb["width"] * 0.6, bb["y"] + bb["height"] * 0.5)
             if step[0] == "canvas":                 # a plain left click in the middle of the mirror
                 box = pg.query_selector("canvas").bounding_box()
                 pg.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] * 0.45)
@@ -58,7 +71,8 @@ if not BIG:
         poly.select = True
 out["plan"] = [("look", 2.0), ("click", 0.5, "#loadBtn"), ("look", 12.0), ("look", 4.0)] if BIG else [
                ("look", 2.0), ("click", 0.5, "#loadBtn"), ("look", 2.0),
-               ("js", 0.2, RUN), ("sample", 0.0, 40.0), ("look", 1.0),
+               ("js", 0.2, RUN), ("sample", 0.0, 5.0), ("shot", 0.0, "#prog", "progress.png"), ("sample", 0.0, 30.0), ("look", 1.0),
+               ("shot", 0.5, "#srChart", "chart.png"), ("srclick", 0.2), ("look", 2.0), ("shot", 0.5, "#srChart", "chart_picked.png"),
                ("js", 0.2, RUN), ("sample", 0.0, 2.0), ("click", 0.1, "#progCancel"), ("sample", 0.0, 2.0),("look", 2.0), ("click", 0.5, "#loadBtn"), ("look", 3.0), ("js", 0.2, "api('set',{name:'nope',value:1})"), ("look", 1.5),
                ("click", 0.3, "#dmPlace"), ("canvas", 0.5), ("look", 2.5),
                ("click", 0.5, "#unloadBtn"), ("look", 2.0)]
@@ -81,6 +95,10 @@ fails = [s for s in out["status"] if "not answering" in s[1] or "page problem" i
 fails += ["page said not answering during a long task: " + b[3] for b in bar if "not answering" in b[3]][:1]
 if not BIG and len(pcts) < 4:
     fails.append("the progress bar did not move through several percentages (%s)" % pcts)
+if not BIG and not out.get("chart"):
+    fails.append("the Shape Reduce chart did not appear after Analyse")
+if not BIG and "Shape Reduce: preview: preview:" not in out.get("term", ""):
+    fails.append("clicking the chart did not preview a point")
 if not BIG and "cancelled after" not in out.get("term", ""):
     fails.append("Cancel did not stop the second run")
 fails += [e for e in out["errors"] if e.startswith("pageerror")]

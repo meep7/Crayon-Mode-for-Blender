@@ -1,4 +1,4 @@
-CRAYON MODE (FOR BLENDER)  -  version 3.9.1
+CRAYON MODE (FOR BLENDER)  -  version 3.10
 A browser page that mirrors Blender live and lets you shape your model with sliders and your own tools. Blender 2.82 or newer.
 
 INSTALL (once)
@@ -51,6 +51,15 @@ BODY COMPOSITION (v3.2) - works on any model
 5. "Apply to mesh" bakes the result (only works if no other shape keys exist).
 Notes: tested in Blender 5.3 headless only, not in 2.82. Extreme settings can still fold a few
 triangles (arm/torso, mouth). Relief amplitudes are first guesses; edit them per group in the table.
+
+NEW IN 3.10: Faster, and easier to use
+ * Shape Reduce is much faster: a preview of the whole Deosin went from 88 s to 0.1 s (one weld instead of one per merge), Analyse
+   on the whole body from 51 s to about 8-15 s, a body part from 1.9 s to 0.6 s.
+ * Shape Reduce card: a chart of faces left (across) against similarity (up), scaled to the curve; yellow = best trade, red ring =
+   your preview; click the curve to preview that point. With a detail map, a dashed line shows the plain similarity.
+ * The browser tab's title shows a running job's percentage ("45% Shape Reduce"), then "Done" for a few seconds.
+ * Esc cancels the running job. The Load button names the mesh it will load ("Load Deosin_Body"), or says Reload.
+ * Terminal: "Problems only" hides everything but errors, slow steps, page and connection problems.
 
 NEW IN 3.9.1: Loading bars
  * Long jobs show a bar at the top of the page: what is running, the percentage, the time so far and about how long is left, with a
