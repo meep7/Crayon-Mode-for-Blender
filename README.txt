@@ -1,4 +1,4 @@
-CRAYON MODE (FOR BLENDER)  -  version 3.10
+CRAYON MODE (FOR BLENDER)  -  version 3.11
 A browser page that mirrors Blender live and lets you shape your model with sliders and your own tools. Blender 2.82 or newer.
 
 INSTALL (once)
@@ -51,6 +51,14 @@ BODY COMPOSITION (v3.2) - works on any model
 5. "Apply to mesh" bakes the result (only works if no other shape keys exist).
 Notes: tested in Blender 5.3 headless only, not in 2.82. Extreme settings can still fold a few
 triangles (arm/torso, mouth). Relief amplitudes are first guesses; edit them per group in the table.
+
+NEW IN 3.11: Suggested detail points
+ * Detail map > Suggest points: Crayon scores every point of the mesh from Curvature (sharp bends: nose, lips, fingers, toes),
+   Outline (surfaces seen edge-on from the front and side) and Joints (the middle of each bend, where a bone and its parent share
+   the weight). Sliders set how much each counts, the most points, their size and the lowest score that gets one.
+ * Preview suggestions shows the score as a heat map and yellow crosses where points would go; Add them keeps your points, Replace
+   with them swaps them out. On a symmetric mesh they come in mirrored pairs. Each point is named after what placed it and where
+   ("curvature: handL"), and is an ordinary point you can edit or remove.
 
 NEW IN 3.10: Faster, and easier to use
  * Shape Reduce is much faster: a preview of the whole Deosin went from 88 s to 0.1 s (one weld instead of one per merge), Analyse

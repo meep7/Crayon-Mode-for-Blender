@@ -333,7 +333,12 @@ def _state():
     for p in s["points"]:
         w = M @ Vector(p["co"])
         pts.append(dict(p, world=[w.x, w.y, w.z]))
-    return {"loaded": True, "points": pts, "base": s["base"], "mode": s["mode"], "mirror": s.get("mirror", True),
+    sug = []
+    for q in SUG.get("points", []):
+        for c in [q["co"]] + ([q["mirror_co"]] if "mirror_co" in q else []):
+            w = M @ Vector(c)
+            sug.append([w.x, w.y, w.z])
+    return {"loaded": True, "points": pts, "suggest": sug, "base": s["base"], "mode": s["mode"], "mirror": s.get("mirror", True),
             "size": _size(ob), "has_paint": ob.vertex_groups.get(PAINT) is not None, "has_map": ob.vertex_groups.get(GROUP) is not None}
 
 
@@ -342,3 +347,159 @@ EXTRA_STATE["detail"] = _state
 OPS.update({"dm_add": op_add, "dm_set": op_set, "dm_delete": op_delete, "dm_settings": op_settings, "dm_clear": op_clear,
             "dm_show": op_show, "dm_paint": op_paint})
 core.DRAG_OPS.update({"dm_set", "dm_settings"})
+
+# ------------------------------------------------------------------ suggestions (step 3): points proposed from the shape, outline and joints
+SUG = {"points": [], "score": None, "key": None}
+
+
+def _norm(a):
+    hi = float(np.percentile(a, 97)) if len(a) else 0.0
+    return np.clip(a / hi, 0.0, 1.0) if hi > 0 else np.zeros_like(a)
+
+
+def _smooth(a, start, nb, times=2):
+    deg = np.maximum(np.diff(start), 1)
+    for _ in range(times):
+        s = np.add.reduceat(a[nb], start[:-1]) if len(nb) else np.zeros_like(a)
+        s[np.diff(start) == 0] = 0
+        a = 0.5 * a + 0.5 * s / deg
+    return a
+
+
+def sources(ob):
+    """each source as a 0..1 value per vertex: curvature, silhouette, joints"""
+    start, nb, ln, co = _graph(ob)
+    n = len(co)
+    deg = np.diff(start)
+    safe = np.maximum(deg, 1)
+    nbsum = np.add.reduceat(co[nb], start[:-1], axis=0) if len(nb) else np.zeros_like(co)
+    nbsum[deg == 0] = 0
+    lap = np.linalg.norm(co - nbsum / safe[:, None], axis=1)            # how far a point sits out of its neighbours' average
+    el = np.add.reduceat(ln, start[:-1]) if len(ln) else np.zeros(n)
+    el[deg == 0] = 0
+    el = el / safe
+    curv = np.where(el > 0, lap / np.maximum(el, 1e-12), 0.0)
+    curv = _norm(_smooth(curv, start, nb))
+    me = ob.data
+    nrm = np.empty(n * 3)
+    me.vertex_normals.foreach_get("vector", nrm)
+    nrm = nrm.reshape(n, 3)
+    up = int(np.argmax(np.ptp(co, axis=0)))                              # the tall axis; the outline is seen from the other two
+    views = [a for a in range(3) if a != up]
+    sil = np.zeros(n)
+    for a in views:                                                      # facing sideways to a view = on its outline
+        sil = np.maximum(sil, np.exp(-(nrm[:, a] / 0.18) ** 2))
+    sil = _smooth(sil, start, nb, 1)
+    joint = np.zeros(n)
+    r = core.rig()
+    if r is not None:
+        W = core.weight_table(ob)
+        gi = {g.name: g.index for g in ob.vertex_groups}
+        for b in r.data.bones:
+            if b.parent is None or b.name not in gi or b.parent.name not in gi:
+                continue
+            share = 2.0 * np.minimum(W[:, gi[b.name]], W[:, gi[b.parent.name]])          # shared between a bone and its parent
+            joint = np.maximum(joint, share * share)                                     # squared: the middle of the bend, not the whole band
+        joint = np.clip(_smooth(joint, start, nb, 1), 0.0, 1.0)
+    return {"curvature": curv, "silhouette": sil, "joints": joint}
+
+
+def _main_group(ob, v):
+    gs = [(g.weight, ob.vertex_groups[g.group].name) for g in ob.data.vertices[int(v)].groups
+          if not ob.vertex_groups[g.group].name.startswith("crayon_")]
+    return max(gs)[1] if gs else ""
+
+
+def suggest(ob, p):
+    """score every point and place suggested detail points on the peaks (one side + mirrors when the mesh is symmetric)"""
+    w = {"curvature": float(p.get("curvature", 1.0)), "silhouette": float(p.get("silhouette", 0.3)), "joints": float(p.get("joints", 0.6))}
+    src = sources(ob)
+    tot = sum(w.values()) or 1.0
+    score = sum(src[k] * w[k] for k in w) / tot
+    score = np.clip(score / max(float(np.percentile(score, 99.5)), 1e-9), 0.0, 1.0)
+    start, nb, ln, co = _graph(ob)
+    size = _size(ob)
+    radius = float(p.get("size", 0.06)) * size
+    count = int(p.get("count", 20))
+    thr = float(p.get("threshold", 0.35))
+    s = settings(ob)
+    # one side of a symmetric mesh only (its mirrors are added as twins)
+    sym = False
+    try:
+        from . import symmetry, symrepair
+        ax = symmetry.pick_axis(co)
+        mate, middle, _d = symrepair.pairs(co, ax, 0.002 * size)
+        if (mate >= 0).mean() > 0.95 and s.get("mirror", True):
+            sym = True
+            ls = symmetry._left_sign(ob, co, ax)
+    except Exception:
+        sym = False
+    allowed = np.ones(len(co), dtype=bool)
+    if sym:
+        allowed = (co[:, ax] * ls >= -0.002 * size)
+    order = np.argsort(-score)
+    taken = np.zeros(len(co), dtype=bool)
+    pts = []
+    total = 0                                                            # points including mirrors
+    for v in order:
+        if total >= count:
+            break
+        v = int(v)
+        if score[v] < thr:
+            break
+        if taken[v] or not allowed[v]:
+            continue
+        for u in _surface_dist(ob, Vector(co[v]), radius * 0.9):
+            taken[u] = True
+        contrib = {k: src[k][v] * w[k] for k in w}
+        why = max(contrib, key=contrib.get)
+        grp = _main_group(ob, v)
+        pt = {"co": list(map(float, co[v])), "detail": round(0.55 + 0.45 * float(score[v]), 2), "radius": radius, "hardness": 0.3,
+              "name": "%s%s" % (why, (": " + grp) if grp else ""), "score": float(score[v])}
+        if sym and abs(co[v, ax]) > 0.01 * size:
+            mc = co[v].copy(); mc[ax] *= -1.0
+            pt["mirror_co"] = list(CACHE["kd"].find(Vector(mc))[0])
+        need = 2 if "mirror_co" in pt else 1
+        if total + need > count:
+            break
+        total += need
+        pts.append(pt)
+    SUG.update(points=pts, score=score)
+    return pts, score, sym
+
+
+def op_suggest(p):
+    ob = need_body()
+    pts, score, sym = suggest(ob, p)
+    mode = p.get("apply")
+    n_all = sum(2 if "mirror_co" in q else 1 for q in pts)
+    if not mode:
+        OVERLAY["mode"] = "suggest"
+        names = ", ".join(q["name"] for q in pts[:8]) + (" ..." if len(pts) > 8 else "")
+        msg = "suggestions: %d points%s (%s). Yellow crosses on the mirror; press Add them or Replace with them" % (
+            n_all, " (mirrored)" if sym else "", names or "none above the threshold: lower it or raise a source")
+        core.log(msg, "info")
+        return msg
+    s = settings(ob)
+    if mode == "replace":
+        s["points"] = []
+    for q in pts:
+        pt = {"id": s["next"], "name": q["name"], "co": q["co"], "detail": q["detail"], "radius": q["radius"], "hardness": q["hardness"]}
+        s["next"] += 1
+        s["points"].append(pt)
+        if "mirror_co" in q:
+            tw = dict(pt, id=s["next"], name=q["name"] + " (mirror)", co=q["mirror_co"], twin=pt["id"])
+            pt["twin"] = tw["id"]
+            s["next"] += 1
+            s["points"].append(tw)
+    SUG.update(points=[], score=None)
+    return _update(ob, s, "%s %d suggested points" % ("replaced the points with" if mode == "replace" else "added", n_all))
+
+
+def _sug_heat(ob, rest, posed, tris):
+    sc = SUG.get("score")
+    return sc if (sc is not None and len(sc) == len(rest)) else np.zeros(len(rest))
+
+
+EXTRA_OVERLAYS["suggest"] = {"build": _sug_heat, "label": lambda: "suggested detail: blue = little, red = a lot (yellow crosses: where points would go)"}
+OPS["dm_suggest"] = op_suggest
