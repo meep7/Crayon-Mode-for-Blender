@@ -32,9 +32,19 @@ def browse():
         for step in out["plan"]:
             time.sleep(step[1])
             if step[0] == "click":
-                pg.click(step[2])
+                try:
+                    pg.click(step[2], timeout=5000)
+                except Exception as ex:
+                    out["errors"].append("pageerror: could not click %s (%s)" % (step[2], str(ex).splitlines()[0]))
             if step[0] == "js":
                 pg.evaluate(step[2])
+            if step[0] == "sample":                 # watch the progress bar for a while
+                end = time.time() + step[2]
+                while time.time() < end:
+                    vis = pg.is_visible("#prog")
+                    out.setdefault("bar", []).append((vis, pg.inner_text("#progPct") if vis else "", pg.inner_text("#progText") if vis else "",
+                                                      pg.inner_text("#stat")))
+                    time.sleep(0.3)
             if step[0] == "canvas":                 # a plain left click in the middle of the mirror
                 box = pg.query_selector("canvas").bounding_box()
                 pg.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] * 0.45)
@@ -42,7 +52,14 @@ def browse():
         out["term"] = pg.inner_text("#term")
         out["count"] = pg.inner_text("#termCount")
         b.close()
-out["plan"] = [("look", 2.0), ("click", 0.5, "#loadBtn"), ("look", 12.0), ("look", 4.0)] if BIG else [("look", 2.0), ("click", 0.5, "#loadBtn"), ("look", 3.0), ("js", 0.2, "api('set',{name:'nope',value:1})"), ("look", 1.5),
+RUN = "()=>{api('run_tool',{id:'shape_reduce',values:{region:'Selected faces',analyse:true,symmetric:true,use_detail:false}});}"   # (don't wait for it)
+if not BIG:
+    for poly in bpy.data.objects["Deosin_Body"].data.polygons:
+        poly.select = True
+out["plan"] = [("look", 2.0), ("click", 0.5, "#loadBtn"), ("look", 12.0), ("look", 4.0)] if BIG else [
+               ("look", 2.0), ("click", 0.5, "#loadBtn"), ("look", 2.0),
+               ("js", 0.2, RUN), ("sample", 0.0, 40.0), ("look", 1.0),
+               ("js", 0.2, RUN), ("sample", 0.0, 2.0), ("click", 0.1, "#progCancel"), ("sample", 0.0, 2.0),("look", 2.0), ("click", 0.5, "#loadBtn"), ("look", 3.0), ("js", 0.2, "api('set',{name:'nope',value:1})"), ("look", 1.5),
                ("click", 0.3, "#dmPlace"), ("canvas", 0.5), ("look", 2.5),
                ("click", 0.5, "#unloadBtn"), ("look", 2.0)]
 th = threading.Thread(target=browse); th.start()
@@ -54,7 +71,18 @@ seen = set()
 for e in out["errors"]:
     if e not in seen: seen.add(e); print(e[:300])
 core.stop()
+bar = out.get("bar", [])
+shown = [b for b in bar if b[0]]
+pcts = sorted({int(b[1].rstrip("%")) for b in shown if b[1].endswith("%")})
+print("progress bar: shown in %d of %d samples; percentages seen: %s" % (len(shown), len(bar), pcts[:3] + ["..."] + pcts[-3:] if len(pcts) > 6 else pcts))
+for b in shown[::max(1, len(shown) // 6)]:
+    print("   bar:", b[1], "|", b[2][:70])
 fails = [s for s in out["status"] if "not answering" in s[1] or "page problem" in s[1]]
+fails += ["page said not answering during a long task: " + b[3] for b in bar if "not answering" in b[3]][:1]
+if not BIG and len(pcts) < 4:
+    fails.append("the progress bar did not move through several percentages (%s)" % pcts)
+if not BIG and "cancelled after" not in out.get("term", ""):
+    fails.append("Cancel did not stop the second run")
 fails += [e for e in out["errors"] if e.startswith("pageerror")]
 if not BIG and "set failed: no such slider" not in out.get("term", ""):
     fails.append("the Terminal did not show the failed command")

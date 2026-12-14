@@ -1,4 +1,4 @@
-CRAYON MODE (FOR BLENDER)  -  version 3.9
+CRAYON MODE (FOR BLENDER)  -  version 3.9.1
 A browser page that mirrors Blender live and lets you shape your model with sliders and your own tools. Blender 2.82 or newer.
 
 INSTALL (once)
@@ -51,6 +51,13 @@ BODY COMPOSITION (v3.2) - works on any model
 5. "Apply to mesh" bakes the result (only works if no other shape keys exist).
 Notes: tested in Blender 5.3 headless only, not in 2.82. Extreme settings can still fold a few
 triangles (arm/torso, mouth). Relief amplitudes are first guesses; edit them per group in the table.
+
+NEW IN 3.9.1: Loading bars
+ * Long jobs show a bar at the top of the page: what is running, the percentage, the time so far and about how long is left, with a
+   Cancel button (what didn't run changes nothing). Shape Reduce's Analyse and preview report real progress; jobs that can't
+   report steps (symmetry Check / Snap / Rebuild, Load, Apply, weight jobs) show a moving bar so you know Blender is working.
+ * Shape Reduce runs in slices, so Blender and the page stay responsive while it works. A command sent while a long job runs says
+   it is busy instead of failing silently.
 
 NEW IN 3.9: Symmetry check and repair
  * Symmetry panel > Check: pairs every point with its mirror; reports points with no partner (by body part), pairs slightly off

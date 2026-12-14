@@ -6,6 +6,7 @@ import secrets
 import threading
 import time
 import traceback
+import inspect
 from collections import deque
 import webbrowser
 from http.server import BaseHTTPRequestHandler
@@ -70,6 +71,33 @@ def _where(ex):
     return "" if f is None else " (%s:%d)" % (os.path.basename(f.filename), f.lineno)
 
 
+PROGRESS = {"on": False, "name": "", "label": "", "frac": None, "text": "", "t0": 0.0, "cancel": False}
+# Long commands run in slices so Blender (and the page) stay responsive: a command may return a generator that yields
+# (fraction 0..1 or None, text) between slices; its return value is the result. Commands in SLOW_OPS that cannot be sliced get one
+# "working" step first, so the page shows a moving bar before Blender goes quiet.
+SLOW_OPS = {"sym_check": "Checking symmetry", "sym_snap": "Snapping the sides", "sym_rebuild": "Rebuilding one side",
+            "sym_mirror_weights": "Mirroring weights", "dm_add": "Updating the detail map", "dm_delete": "Updating the detail map",
+            "dm_clear": "Updating the detail map", "dm_show": "Updating the detail map", "sr_apply": "Applying",
+            "wt_normalize": "Normalizing weights", "wt_smooth": "Smoothing weights", "cm_build": "Building body composition"}
+
+
+def run_sync(r):
+    """run a command's result to the end (a generator is stepped through): for scripts and tests"""
+    if not inspect.isgenerator(r):
+        return r
+    try:
+        while True:
+            next(r)
+    except StopIteration as stop:
+        return stop.value
+
+
+def _slow(fn, arg, label):
+    yield None, label + "..."
+    return fn(arg)
+
+
+LONG_LABELS = {"sr_analyse": "Shape Reduce: analysing", "sr_pick": "Shape Reduce: preview"}
 LOADED = {"on": False}          # no mesh is read until the page's Load button (a big mesh can't freeze Blender just by opening a file)
 EVENTS = {"n": 0}               # goes up when Blender reports a change to the loaded mesh, its rig or its shape keys (or a command ran)
 BIG = 300000                    # vertices: above this, Load warns that the mirror will be slow
@@ -198,6 +226,7 @@ def load(name=None):
     TARGET["name"] = ob.name
     LOADED["on"] = True
     CACHE.forget()
+    CACHE.pending_read = "show"                         # the next pump shows a loading bar, the one after reads the mesh
     _WT["dirty"] = True
     n = len(ob.data.vertices)
     mods = [m.type.title().replace("_", " ") for m in ob.modifiers if m.show_viewport]
@@ -582,6 +611,8 @@ def op_run_tool(p):
         vals[prm["name"]] = v
     out = tool["run"](vals)
     UNDO_LABEL["run_tool"] = tool["label"]
+    if inspect.isgenerator(out):
+        return out
     return str(out) if out is not None else "done"
 
 
@@ -638,7 +669,9 @@ class Link:
         """called by Blender's timer (and by the tests): run queued commands, refresh the cache"""
         t0 = time.time()
         ran = False
-        while not self.jobs.empty() and time.time() - t0 < 0.05:
+        if getattr(self, "gen", None) is not None:
+            ran = self._step_gen() or ran
+        while getattr(self, "gen", None) is None and not self.jobs.empty() and time.time() - t0 < 0.05:
             job = self.jobs.get()
             with job.lock:
                 if job.state == "cancelled":            # the page already gave up on it: don't change the model behind its back
@@ -653,7 +686,18 @@ class Link:
                 if job.name not in DRAG_OPS and job.name not in NO_UNDO:
                     weights_changed()                   # a command always works from the weights as they are now (a script may have set them)
                 tj = time.time()
-                job.result = job.fn(job.arg)
+                if job.name in SLOW_OPS:
+                    r = _slow(job.fn, job.arg, SLOW_OPS[job.name])
+                else:
+                    r = job.fn(job.arg)
+                if inspect.isgenerator(r):              # a long command: step it in slices on the next pumps
+                    label = SLOW_OPS.get(job.name) or LONG_LABELS.get(job.name) or job.name.replace("_", " ")
+                    if job.name == "run_tool":
+                        label = TOOLS.get(job.arg.get("id"), {}).get("label", "tool")
+                    PROGRESS.update(on=True, name=job.name, label=label, frac=None, text="starting...", t0=time.time(), cancel=False)
+                    self.gen = (job, r, tj)
+                    break
+                job.result = r
                 self.after_change(job.name)
                 dt = time.time() - tj
                 if job.name not in DRAG_OPS and job.name not in QUIET_OPS:
@@ -691,7 +735,14 @@ class Link:
                     log(self.last_log, "error" if "FAILED" in self.last_log else "info")
             except Exception as ex:
                 self.last_log = "tool reload error: %s" % ex
-        if ran or time.time() - self.last_check > (0.0 if getattr(CACHE, "fast", False) else 0.15):
+        pend = getattr(CACHE, "pending_read", None)
+        if pend == "show" and not PROGRESS["on"]:
+            ob = body()
+            PROGRESS.update(on=True, name="load", label="Loading %s" % (ob.name if ob else "the mesh"), frac=None, cancel=False,
+                            text="reading %s vertices for the mirror..." % (format(len(ob.data.vertices), ",") if ob else "the"), t0=time.time())
+            CACHE.pending_read = "read"
+            return 0.05
+        if pend == "read" or ran or time.time() - self.last_check > (0.0 if getattr(CACHE, "fast", False) else 0.15):
             self.last_check = time.time()
             tu = time.time()
             try:
@@ -699,6 +750,10 @@ class Link:
             except Exception as ex:
                 CACHE.status = "error: %s" % ex
                 self._once("reading the mesh failed: %s%s" % (ex, _where(ex)), "error")
+            if pend == "read":
+                CACHE.pending_read = None
+                if PROGRESS.get("name") == "load":
+                    PROGRESS.update(on=False, frac=None, text="")
             dt = time.time() - tu
             if dt > SLOW:
                 ob = body()
@@ -707,7 +762,45 @@ class Link:
                     "; " + CACHE.status if CACHE.status not in ("ok", "") else ""), "slow")
         if ran or time.time() - self.state_time > 0.2:
             self.build_state()
-        return 0.05 if self.running else None
+        if not self.running:
+            return None
+        return 0.02 if getattr(self, "gen", None) is not None else 0.05    # a long command: back sooner (the gap lets the page ask)
+
+    def _step_gen(self):
+        """run the current long command for one slice (~0.1 s); returns True when it finished"""
+        job, g, tj = self.gen
+        t = time.time()
+        try:
+            if PROGRESS["cancel"]:
+                g.close()
+                raise RuntimeError("cancelled: nothing was changed by the part that did not run")
+            while time.time() - t < 0.1:
+                f, txt = next(g)
+                PROGRESS.update(frac=None if f is None else max(0.0, min(1.0, float(f))), text=str(txt))
+            return False
+        except StopIteration as stop:
+            job.result = stop.value
+            try:
+                self.after_change(job.name)
+            except Exception:
+                traceback.print_exc()
+            dt = time.time() - tj
+            if job.name not in DRAG_OPS and job.name not in QUIET_OPS:
+                log("%s: %s (%.1f s)" % (PROGRESS["label"], job.result if job.result not in (None, "") else "done", dt), "ok")
+        except Exception as ex:
+            job.error = str(ex)
+            if PROGRESS["cancel"]:
+                log("%s: cancelled after %.1f s; nothing was changed by the part that did not run" % (PROGRESS["label"], time.time() - tj), "info")
+            else:
+                log("%s failed: %s%s" % (PROGRESS["label"], ex, _where(ex)), "error")
+                traceback.print_exc()
+        if job.name == "run_tool" and job.error is None:
+            job.result = str(job.result) if job.result is not None else "done"
+        PROGRESS.update(on=False, frac=None, text="", cancel=False)
+        self.gen = None
+        job.state = "done"
+        job.done.set()
+        return True
 
     def _once(self, text, kind, every=None):
         """log a repeating message only once (or once every `every` seconds), so a broken ticker can't flood the Terminal"""
@@ -764,8 +857,11 @@ class Link:
             with job.lock:
                 if job.state == "queued":
                     job.state = "cancelled"
+                    if PROGRESS["on"]:
+                        raise RuntimeError("Crayon Mode is busy with %s (see the bar at the top): try again when it finishes. Nothing changed."
+                                           % PROGRESS["label"])
                     raise RuntimeError("Blender did not answer (is it busy or in a modal operation?). The command was cancelled, nothing changed.")
-            if not job.done.wait(120.0):
+            if not job.done.wait(3600.0):
                 raise RuntimeError("Blender is still working on it; it will finish, so wait before trying again")
         if job.error:
             raise RuntimeError(job.error)
@@ -776,7 +872,9 @@ class Link:
         body_ = self.state_body
         if len(body_) < 2 or body_[0] != "{":
             body_ = "{}"
-        return '{"log": %s%s%s' % (json.dumps(self.last_log), ", " if len(body_) > 2 else "", body_[1:])
+        pr = dict(PROGRESS)
+        pr["elapsed"] = (time.time() - pr["t0"]) if pr["on"] else 0.0
+        return '{"log": %s, "progress": %s%s%s' % (json.dumps(self.last_log), json.dumps(pr), ", " if len(body_) > 2 else "", body_[1:])
 
     def start(self, open_browser=True):
         link = self
@@ -818,6 +916,10 @@ class Link:
                         return self._send(200, f.read(), "text/html; charset=utf-8")
                 if path == "/api/state":
                     return self._send(200, link.state_json().encode("utf-8"))
+                if path == "/api/cancel":                       # answered straight away, even while a long command runs
+                    if PROGRESS["on"]:
+                        PROGRESS["cancel"] = True
+                    return self._send(200, json.dumps({"ok": True, "message": "cancelling" if PROGRESS["on"] else "nothing to cancel"}).encode("utf-8"))
                 if path == "/api/log":
                     since = int((parse_qs(urlparse(self.path).query).get("since") or ["0"])[0] or 0)
                     lines = [list(x) for x in list(LOG) if x[0] > since]

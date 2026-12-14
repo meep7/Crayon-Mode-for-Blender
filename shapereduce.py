@@ -226,7 +226,11 @@ def _simplify(co, tris, locked, border_edges, mfac=None, mp=None, ax=0):
         x[ax] *= -1.0
         return x
 
+    f_start, steps = fl[0], 0
     while heap and fl[0] > floor:
+        steps += 1
+        if steps % 300 == 0:
+            yield 0.65 * (f_start - fl[0]) / max(f_start - floor, 1), "simplifying: %s of %s faces left" % (format(fl[0], ","), format(f_start, ","))
         cost, (u, v), st, x = heapq.heappop(heap)
         if stamp.get((u, v)) != st or u not in vt or v not in vt:
             continue
@@ -334,13 +338,19 @@ def _restore(ob):
 
 
 def _replay_mesh(ob, k):
-    """put the original back, then apply the first k merges to it in Blender (weights carried over)"""
+    core.run_sync(_replay_steps(ob, k))
+
+
+def _replay_steps(ob, k):
+    """put the original back, then apply the first k merges to it in Blender (weights carried over), in slices"""
     me = ob.data
     bm, _tag = _triangulated(S["orig"], S["faces"])
     dl = bm.verts.layers.deform.active
     vs = list(bm.verts)
     size = {}
-    for keep, gone, x in S["merges"][:k]:
+    for n_done, (keep, gone, x) in enumerate(S["merges"][:k]):
+        if n_done % 400 == 0:
+            yield n_done / max(k, 1), "building the preview: %s of %s merges" % (format(n_done, ","), format(k, ","))
         vk, vg = vs[keep], vs[gone]
         if dl is not None:
             nk, ng = size.get(keep, 1), size.get(gone, 1)
@@ -385,6 +395,12 @@ def _pick_index(target):
 
 
 def op_analyse(p):
+    """Analyse, run to the end (scripts and tests; the page runs analyse_steps in slices with a progress bar)"""
+    return core.run_sync(analyse_steps(p))
+
+
+def analyse_steps(p):
+    yield None, "reading the part..."
     ob = need_body()
     if ob.mode != "OBJECT":
         bpy.ops.object.mode_set(mode="OBJECT")
@@ -468,10 +484,11 @@ def op_analyse(p):
             sym_note = " (symmetric: left and right reduced together)"
     else:
         ax = 0
-    merges, checks = _simplify(co_s, tris, locked, set(border_edges), mfac, mp, ax)
+    merges, checks = yield from _simplify(co_s, tris, locked, set(border_edges), mfac, mp, ax)
     verts0 = sorted(in_region)
     curve = []
-    for k, nf in checks:
+    for ci, (k, nf) in enumerate(checks):
+        yield 0.65 + 0.35 * ci / max(len(checks), 1), "measuring similarity: checkpoint %d of %d" % (ci + 1, len(checks))
         if k == 0:
             curve.append((0, nf, 1.0, 0.0, 0.0, 1.0))
             continue
@@ -512,6 +529,10 @@ def _need_analysis():
 
 
 def op_pick(p):
+    return core.run_sync(pick_steps(p))
+
+
+def pick_steps(p):
     ob = _need_analysis()
     if "faces" in p and p.get("faces") is not None:
         want = int(p["faces"])
@@ -521,7 +542,7 @@ def op_pick(p):
     else:
         i = _pick_index(float(p.get("similarity", 0.99)))
     k, nf, sim, worst, avg, plain = S["curve"][i]
-    _replay_mesh(ob, k)
+    yield from _replay_steps(ob, k)
     S["picked"] = i
     OVERLAY["mode"] = "shape_reduce"
     if S.get("detail"):
@@ -603,11 +624,16 @@ def _run(p):
     if p.get("apply"):
         return op_apply()
     if p.get("analyse") or not S:
-        return op_analyse({"region": p.get("region"), "use_detail": p.get("use_detail", True), "symmetric": p.get("symmetric", True),
-                           "detail_strength": p.get("detail_strength", 1.0)}) + " Drag Similarity to preview."
+        return _card_analyse({"region": p.get("region"), "use_detail": p.get("use_detail", True), "symmetric": p.get("symmetric", True),
+                              "detail_strength": p.get("detail_strength", 1.0)})
     if p.get("bend"):
-        return op_pick({"bend": True})
-    return op_pick({"similarity": float(p.get("similarity", 99)) / 100.0})
+        return pick_steps({"bend": True})
+    return pick_steps({"similarity": float(p.get("similarity", 99)) / 100.0})
+
+
+def _card_analyse(p):
+    r = yield from analyse_steps(p)
+    return r + " Drag Similarity to preview."
 
 
 def _card():
@@ -641,4 +667,4 @@ def _register_card():
 _register_card()
 core.TOOLS_RELOAD_HOOKS.append(_register_card)     # reloading the tools folder clears the tool list
 core.TICKERS.append(_refresh_card)
-core.OPS.update({"sr_analyse": op_analyse, "sr_pick": op_pick, "sr_apply": op_apply, "sr_cancel": op_cancel})
+core.OPS.update({"sr_analyse": analyse_steps, "sr_pick": pick_steps, "sr_apply": op_apply, "sr_cancel": op_cancel})
