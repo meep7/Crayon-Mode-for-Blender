@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Crayon Mode (For Blender)",
     "author": "Dom + Claude",
-    "version": (3, 12, 0),
+    "version": (3, 13, 0),
     "blender": (2, 80, 0),
     "location": "3D Viewport > Sidebar (N) > Crayon",
     "description": "Browser page that mirrors Blender and runs your own tools (body sliders for the Deosin)",
@@ -31,6 +31,7 @@ from . import texture  # noqa: F401  (surface textures: scales, bumps and your o
 from . import detailmap  # noqa: F401  (detail map: detail points, heat map, the crayon_detail group)
 from . import symrepair  # noqa: F401  (symmetry check, snap and rebuild)
 from . import uvpreview  # noqa: F401  (UV preview with placeholder colours)
+from . import retopo  # noqa: F401  (Retopologize: clean quads with QuadriFlow)
 from . import tidy  # noqa: F401  (Tidy: check the layout, relax, join quads)
 from . import shapereduce  # noqa: F401  (Shape Reduce: fewer vertices in one part, keeping its shape)
 from . import texture_ui  # (the same textures from Blender's sidebar and Edit Mode's Face menu)

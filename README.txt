@@ -1,4 +1,4 @@
-CRAYON MODE (FOR BLENDER)  -  version 3.12
+CRAYON MODE (FOR BLENDER)  -  version 3.13
 A browser page that mirrors Blender live and lets you shape your model with sliders and your own tools. Blender 2.82 or newer.
 
 INSTALL (once)
@@ -51,6 +51,13 @@ BODY COMPOSITION (v3.2) - works on any model
 5. "Apply to mesh" bakes the result (only works if no other shape keys exist).
 Notes: tested in Blender 5.3 headless only, not in 2.82. Extreme settings can still fold a few
 triangles (arm/torso, mouth). Relief amplitudes are first guesses; edit them per group in the table.
+
+NEW IN 3.13: Retopologize (version 1)
+ * Tool card: rebuild the whole mesh as clean quads at about the face count you choose (Blender's QuadriFlow, on a copy). Left and
+   right come out as exact mirrors, every new point is put back on the original surface, and all vertex groups (bone weights too)
+   are carried over, normalized and limited to 4 bones. The result shows its similarity; Preview, then Apply or Cancel.
+ * Limits: whole mesh only; faces are spread evenly, so small details (fingers, ears) need more faces (about 2.7% of the height
+   lost at ~6,000 faces, 1.2% at ~18,000); no edge loops lined up at the joints yet; UV maps are not carried over.
 
 NEW IN 3.12: Tidy and UV preview
  * Tidy (tool card): Check counts quads, triangles, n-gons, poles (3 or 5+ edges in quad areas), thin faces and spacing
