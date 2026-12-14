@@ -24,7 +24,7 @@ except ImportError:                                  # (Python older than 3.7)
     class ThreadingHTTPServer(ThreadingMixIn, HTTPServer):
         daemon_threads = True
 
-VERSION = "crayon_v3_13"
+VERSION = "crayon_v3_14"
 HOST = "127.0.0.1"
 PORT = 8765
 BODY_NAME = "Deosin_Body"
@@ -390,6 +390,9 @@ class MeshCache:
             t = np.empty(len(me.loop_triangles) * 3, dtype=np.int32)
             me.loop_triangles.foreach_get("vertices", t)
             self.tris = t.reshape(-1, 3)
+            ed = np.empty(len(me.edges) * 2, dtype=np.uint32)     # the mesh's real edges, for the page's Wire view (not triangle sides)
+            me.edges.foreach_get("vertices", ed)
+            self.edge_bytes = ed.tobytes()
             self.topo_key = topo_key
             self.topo_version = getattr(self, "topo_version", 0) + 1
         M = np.array([list(row) for row in ob.matrix_world], dtype=np.float64)
@@ -932,6 +935,8 @@ class Link:
                     if PROGRESS["on"]:
                         PROGRESS["cancel"] = True
                     return self._send(200, json.dumps({"ok": True, "message": "cancelling" if PROGRESS["on"] else "nothing to cancel"}).encode("utf-8"))
+                if path == "/api/edges":                        # the real edges of the mesh on the mirror (for Wire)
+                    return self._send(200, getattr(CACHE, "edge_bytes", b""), "application/octet-stream")
                 if path == "/api/uv":                           # the UV preview's full data (large: fetched when its version changes)
                     from . import uvpreview
                     return self._send(200, uvpreview.uv_json().encode("utf-8"))

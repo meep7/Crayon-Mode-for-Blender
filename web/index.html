@@ -292,6 +292,8 @@ function setMesh(buf,topo,same){
     gl.getExtension('OES_element_index_uint');
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,mesh.ib);gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,I,gl.STATIC_DRAW);
     const ed=edgesOf(I,nt);mesh.ne=ed.length;gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,mesh.eb);gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,ed,gl.STATIC_DRAW);
+    (async()=>{try{const r=await fetch('/api/edges?t='+TOKEN,{headers:H});const E=new Uint32Array(await r.arrayBuffer());   // the real face edges (quads stay quads in Wire)
+      let ok=E.length>0;for(let k=0;k<E.length&&ok;k+=97)ok=E[k]<n;if(ok&&lastMesh&&lastMesh.n===n){gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,mesh.eb);gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,E,gl.STATIC_DRAW);mesh.ne=E.length;draw()}}catch(e){}})();
   }
   gl.bindBuffer(gl.ARRAY_BUFFER,mesh.pb);gl.bufferData(gl.ARRAY_BUFFER,P,gl.DYNAMIC_DRAW);
   gl.bindBuffer(gl.ARRAY_BUFFER,mesh.nb);gl.bufferData(gl.ARRAY_BUFFER,N,gl.DYNAMIC_DRAW);

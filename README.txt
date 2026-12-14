@@ -1,4 +1,4 @@
-CRAYON MODE (FOR BLENDER)  -  version 3.13
+CRAYON MODE (FOR BLENDER)  -  version 3.14
 A browser page that mirrors Blender live and lets you shape your model with sliders and your own tools. Blender 2.82 or newer.
 
 INSTALL (once)
@@ -52,12 +52,17 @@ BODY COMPOSITION (v3.2) - works on any model
 Notes: tested in Blender 5.3 headless only, not in 2.82. Extreme settings can still fold a few
 triangles (arm/torso, mouth). Relief amplitudes are first guesses; edit them per group in the table.
 
-NEW IN 3.13: Retopologize (version 1)
- * Tool card: rebuild the whole mesh as clean quads at about the face count you choose (Blender's QuadriFlow, on a copy). Left and
-   right come out as exact mirrors, every new point is put back on the original surface, and all vertex groups (bone weights too)
-   are carried over, normalized and limited to 4 bones. The result shows its similarity; Preview, then Apply or Cancel.
- * Limits: whole mesh only; faces are spread evenly, so small details (fingers, ears) need more faces (about 2.7% of the height
-   lost at ~6,000 faces, 1.2% at ~18,000); no edge loops lined up at the joints yet; UV maps are not carried over.
+NEW IN 3.14: Retopologize, improved
+ * Retopologize (tool card) rebuilds the whole mesh as clean quads (Blender's QuadriFlow, on a copy): exact mirrors, every new point
+   on the original surface, all vertex groups (bone weights too) carried over, normalized, at most 4 bones.
+ * Use detail map: more faces where the map is high. QuadriFlow spreads faces evenly over the surface it gets, so Crayon inflates
+   each body part through the rig first (by the map's average over that bone's points) and maps the result back. Per body part:
+   put detail points on everything you care about (unmarked parts get fewer faces). On the Deosin, high detail on the hands took
+   their worst gap from 2.3% to 0.4% of the height at the same face count.
+ * Aim for similarity %: a few runs, keeping the smallest mesh that meets it (or the closest).
+ * The UV map is carried over, each new face from the island its centre lands in (faces on a seam may stretch).
+ * Wire view now draws the mesh's real edges (quads show as quads, not as triangle pairs).
+ * Limits: whole mesh only; no edge loops lined up at the joints yet (QuadriFlow's edges spiral around limbs).
 
 NEW IN 3.12: Tidy and UV preview
  * Tidy (tool card): Check counts quads, triangles, n-gons, poles (3 or 5+ edges in quad areas), thin faces and spacing
