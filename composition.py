@@ -372,8 +372,8 @@ def op_relief_edit(p):
 
 def comp_state():
     ob = body()
-    if ob is None:
-        return {}
+    if ob is None:          # no mesh loaded: the same fields, empty (the page's panel reads them all)
+        return {"fat": 0.0, "muscle": 0.0, "relief": 0.0, "lean": 0.0, "regions": [], "bones": [], "has_relief": False, "editing": False}
     st = get_state(ob)
     spec = get_spec(ob)
     sk = ob.data.shape_keys
@@ -541,8 +541,8 @@ def op_set_target(p):
     ob = bpy.data.objects.get(p.get("name"))
     if ob is None or ob.type != "MESH":
         raise RuntimeError("not a mesh object")
-    TARGET["name"] = ob.name
-    return "working on " + ob.name
+    from . import core
+    return core.load(ob.name)
 
 
 def extra():

@@ -63,6 +63,7 @@ def select_group_faces(ob, name):
 # ---------------------------------------------------------------- the Deosin: a body part
 ob = bpy.data.objects["Deosin_Body"]
 bpy.context.view_layer.objects.active = ob
+core.load("Deosin_Body")
 core.state  # noqa
 before = snapshot(ob)
 group = max(("chest", "spine", "head", "shoulderL", "hipL"), key=lambda g: g in ob.vertex_groups)

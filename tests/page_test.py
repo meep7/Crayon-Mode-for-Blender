@@ -1,0 +1,59 @@
+"""Runs Crayon Mode in Blender's Python module and opens the real page in headless Chrome: starts with nothing loaded, Load, a failing
+command, Unload. Fails if the page ever says Blender is not answering, if a panel breaks, or if the Terminal misses the failure.
+Needs: pip install bpy==5.3.1 numpy playwright, and Chrome (CHROME env var, default /usr/bin/google-chrome).
+Run from the repo:  python tests/page_test.py        (add a number, e.g. 3, to load a subdivided ~850k-vertex Deosin instead)"""
+import os
+import sys, shutil, tempfile, threading, time, asyncio
+REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+BIG = sys.argv[1] if len(sys.argv) > 1 else None
+A = tempfile.mkdtemp(); shutil.copytree(REPO, A + "/crayon_mode", ignore=shutil.ignore_patterns(".git", "tests", "dist")); sys.path.insert(0, A)
+import bpy
+with open(REPO + "/extras/deosin_build_blender.py") as f:
+    exec(compile(f.read(), "b", "exec"), {"__name__": "__main__"})
+if BIG:
+    ob = bpy.data.objects["Deosin_Body"]; bpy.context.view_layer.objects.active = ob
+    m = ob.modifiers.new("sub", "SUBSURF"); m.levels = int(BIG)
+    with bpy.context.temp_override(object=ob): bpy.ops.object.modifier_apply(modifier="sub")
+    s = ob.modifiers.new("view_sub", "SUBSURF"); s.levels = 1
+    rig = bpy.data.objects["Deosin_Rig"]; rig.pose.bones[3].rotation_mode = "XYZ"; rig.pose.bones[3].rotation_euler[0] = 0.4
+import crayon_mode; crayon_mode.register()
+from crayon_mode import core
+core.start(open_browser=False); link = core.current()
+url = "http://127.0.0.1:%d/?t=%s" % (link.port, link.token)
+out = {"errors": [], "status": []}
+def browse():
+    from playwright.sync_api import sync_playwright
+    with sync_playwright() as p:
+        b = p.chromium.launch(executable_path=os.environ.get("CHROME", "/usr/bin/google-chrome"), args=["--use-gl=swiftshader", "--enable-unsafe-swiftshader"])
+        pg = b.new_page()
+        pg.on("pageerror", lambda e: out["errors"].append("pageerror: " + str(e)))
+        pg.on("console", lambda m: out["errors"].append("console %s: %s" % (m.type, m.text)) if m.type in ("error", "warning") else None)
+        pg.goto(url)
+        for step in out["plan"]:
+            time.sleep(step[1])
+            if step[0] == "click":
+                pg.click(step[2])
+            if step[0] == "js":
+                pg.evaluate(step[2])
+            out["status"].append((step[0], pg.inner_text("#stat"), pg.get_attribute("#dot", "class")))
+        out["term"] = pg.inner_text("#term")
+        out["count"] = pg.inner_text("#termCount")
+        b.close()
+out["plan"] = [("look", 2.0), ("click", 0.5, "#loadBtn"), ("look", 12.0), ("look", 4.0)] if BIG else [("look", 2.0), ("click", 0.5, "#loadBtn"), ("look", 3.0), ("js", 0.2, "api('set',{name:'nope',value:1})"), ("look", 1.5),
+               ("click", 0.5, "#unloadBtn"), ("look", 2.0)]
+th = threading.Thread(target=browse); th.start()
+while th.is_alive():
+    link.pump(); time.sleep(0.02)
+for s in out["status"]: print("STATUS", s)
+print("TERMINAL (%s problems):" % out.get("count")); print(out.get("term", ""))
+seen = set()
+for e in out["errors"]:
+    if e not in seen: seen.add(e); print(e[:300])
+core.stop()
+fails = [s for s in out["status"] if "not answering" in s[1] or "page problem" in s[1]]
+fails += [e for e in out["errors"] if e.startswith("pageerror")]
+if not BIG and "set failed: no such slider" not in out.get("term", ""):
+    fails.append("the Terminal did not show the failed command")
+print("FAILS", len(fails))
+for f in fails: print("  ", f)
+sys.exit(1 if fails else 0)
