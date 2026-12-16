@@ -18,7 +18,7 @@ import numpy as np
 
 from http.server import ThreadingHTTPServer
 
-VERSION = "crayon_v3_16"                    # major_minor; tests/fixes_test.py checks it matches bl_info and the manifest
+VERSION = "crayon_v3_17"                    # major_minor; tests/fixes_test.py checks it matches bl_info and the manifest
 HOST = "127.0.0.1"
 PORT = 8765
 BODY_NAME = "Deosin_Body"
@@ -622,8 +622,9 @@ TOOLS = {}
 state = {"tools_stamp": ()}
 
 
-def register_tool(id, label, run, params=None, doc=""):
-    TOOLS[id] = {"id": id, "label": label, "doc": doc, "params": list(params or []), "run": run}
+def register_tool(id, label, run, params=None, doc="", icon=None):
+    """icon: optional name of one of the page's icons (retopo, tidy, shape_reduce, hurtbox, body, tape, pose, uv, ...); tools without one get a generic icon"""
+    TOOLS[id] = {"id": id, "label": label, "doc": doc, "params": list(params or []), "run": run, "icon": icon}
 
 
 class _LinkAPI:
@@ -960,7 +961,7 @@ class Link:
                 except Exception as ex:
                     extra[k] = {"error": str(ex)}
                     self._once("the %s panel's data failed: %s%s" % (k, ex, _where(ex)), "error")
-            tools = [{"id": t["id"], "label": t["label"], "doc": t["doc"], "params": t["params"]} for t in TOOLS.values()]
+            tools = [{"id": t["id"], "icon": t.get("icon"), "label": t["label"], "doc": t["doc"], "params": t["params"]} for t in TOOLS.values()]
             sl = []
             for s_ in CACHE.sliders:
                 d = dict(s_)

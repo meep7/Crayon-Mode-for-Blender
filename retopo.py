@@ -238,6 +238,30 @@ def _transfer_uvs(orig, P0, new_me):
     return straddle
 
 
+def quad_equivalent(me):
+    """the mesh's size in quads: a quad counts 1, a triangle half, an n-gon (n - 2) / 2. QuadriFlow only makes quads, so
+    this is the fair number to compare its result with (a mesh of 10,000 triangles is about 5,000 quads' worth)."""
+    n = np.empty(len(me.polygons), dtype=np.int64)
+    me.polygons.foreach_get("loop_total", n)
+    return float(((n - 2) * 0.5).sum())
+
+
+def _now():
+    """the card's "now" line: the loaded mesh's face count and its size in quads"""
+    ob = core.body()
+    if ob is None or ob.type != "MESH":
+        return ""
+    me = ob.data
+    tag = (ob.name, me.name, len(me.polygons), core.EVENTS["n"])
+    if NOW[0] != tag:                                   # counted again only when the mesh changes
+        NOW[0], NOW[1] = tag, "now %s faces, about %s quads' worth" % (format(len(me.polygons), ","),
+                                                                      format(int(round(quad_equivalent(me))), ","))
+    return NOW[1]
+
+
+NOW = [None, ""]
+
+
 def _quadriflow(tmp, target, symmetric, seed):
     """QuadriFlow on `tmp`, aiming again (up to twice) while it lands more than 15% off the target; returns (faces, seconds)"""
     t0 = time.time()
@@ -284,7 +308,10 @@ def retopo_steps(p):
     core.set_mode(ob, "OBJECT")
     if S:
         op_cancel()
-    target = int(p.get("faces", 8000))
+    if p.get("percent") is not None and not p.get("faces"):
+        target = max(100, int(round(float(p["percent"]) / 100.0 * quad_equivalent(ob.data))))
+    else:
+        target = int(p.get("faces", 8000))
     symmetric = bool(p.get("symmetric", True))
     aim = float(p.get("aim", 0.0))                              # similarity to aim for (%), 0 = just use the face count
     yield 0.02, "reading the mesh..."
@@ -412,9 +439,10 @@ def _runs(ob, p, me0, P0, T0, Pw, bvh0, diag, W, names, active_group, note, ax, 
     S.update(ob=ob.name, orig=orig.name, new=new_me.name, faces0=len(orig.polygons), faces=n_faces, sim=sim, worst_old=worst_old)
     core.CACHE.forget()
     core.weights_changed()
-    msg = ("preview: %s faces (%s quads) in place of %s, QuadriFlow %.1f s; %.2f%% similar (the original surface is at most %.2f%% of "
+    msg = ("preview: %s faces (%s quads) in place of %s (about %s quads' worth, so %d%% of it), QuadriFlow %.1f s; %.2f%% similar (the original surface is at most %.2f%% of "
            "the height from the new one, average %.3f%%); %s. Apply keeps it, Cancel puts the original back." % (
-               format(n_faces, ","), format(quads, ","), format(len(orig.polygons), ","), t_qf, sim * 100, worst_old * 100,
+               format(n_faces, ","), format(quads, ","), format(len(orig.polygons), ","), format(int(round(quad_equivalent(orig))), ","),
+               round(100 * n_faces / max(quad_equivalent(orig), 1)), t_qf, sim * 100, worst_old * 100,
                avg * 100, "; ".join(note) or "plain"))
     core.log("Retopologize: " + msg, "ok")
     S["msg"] = msg
@@ -488,8 +516,9 @@ def _run(p):
 
 def _card():
     return [
-        {"name": "faces", "type": "int", "label": "Faces (about)", "min": 500, "max": 60000, "default": 8000},
-        {"name": "aim", "type": "float", "label": "Aim for similarity % (0 = use the face count)", "min": 0.0, "max": 99.9, "step": 0.1, "default": 0.0},
+        {"name": "percent", "type": "int", "label": "Size: % of the mesh now (under 100 = fewer faces)", "min": 5, "max": 150, "default": 60},
+        {"name": "aim", "type": "float", "label": "Aim for similarity % (0 = off; above 0 ADDS faces until met)", "min": 0.0, "max": 99.9,
+         "step": 0.1, "default": 0.0},
         {"name": "symmetric", "type": "bool", "label": "Keep left and right matched", "default": True},
         {"name": "use_detail", "type": "bool", "label": "Use detail map (more faces where it's high)", "default": True},
         {"name": "detail_strength", "type": "float", "label": "How much the map counts", "min": 0.0, "max": 1.0, "step": 0.05, "default": 1.0},
@@ -499,15 +528,39 @@ def _card():
     ]
 
 
+def _doc():
+    try:
+        now = _now()
+    except Exception:                   # (while Blender enables the add-on, bpy.data is off limits)
+        now = ""
+    return ("Rebuild the whole mesh as clean quads (Blender's QuadriFlow). Size is a percentage of the mesh you have, counted in quads "
+            "(a triangle counts half): 60%% gives about 60%% as many quads%s. Aim for similarity overrides the size and adds faces "
+            "until the new surface is that close. The detail map puts more faces where it's high. Points go back onto the original "
+            "surface; weights and the UV map are carried over. Preview, then Apply or Cancel. Needs no shape keys." % (
+                (" (%s)" % now) if now else ""))
+
+
 def _register_card():
-    core.register_tool("retopo", "Retopologize", _run, _card(),
-                       "Rebuild the whole mesh as clean quads (Blender's QuadriFlow) at about the face count you choose, or aim for a "
-                       "similarity. The detail map puts more faces where it's high (per body part, through the rig). Points go back onto the "
-                       "original surface; weights and the UV map are carried over. Preview, then Apply or Cancel. Needs no shape keys.")
+    core.register_tool("retopo", "Retopologize", _run, _card(), _doc())
 
 
 _register_card()
 core.TOOLS_RELOAD_HOOKS.append(_register_card)
+
+
+def _refresh_doc():
+    """keep the card's text showing the loaded mesh's current size"""
+    t = core.TOOLS.get("retopo")
+    if t is not None:
+        try:
+            d = _doc()
+        except Exception:
+            return
+        if t["doc"] != d:
+            t["doc"] = d
+
+
+core.TICKERS.append(_refresh_doc)
 core.LONG_LABELS["retopo_preview"] = "Retopologize"
 EXTRA_STATE["retopo"] = lambda: {k: S[k] for k in ("faces0", "faces", "sim")} if preview_alive() else {}   # an undone preview is not shown
 OPS.update({"retopo_preview": retopo_steps, "retopo_apply": op_apply, "retopo_cancel": op_cancel})
