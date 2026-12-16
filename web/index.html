@@ -244,7 +244,8 @@ Blender's Right view (3) shows the Deosin's face because it looks along +X.`;
 //   shaping  (orange)  rounded tile, solid dark silhouettes
 //   rig/pose (green)   round badge, dark stick lines with white joints
 //   surface  (magenta) hexagon, white patterns
-//   topology (cyan)    dark square with a cyan frame, thin wire lines with white points (like a wireframe)
+//   topology (cyan)    dark square with a cyan frame, thin wire lines with white points (like a wireframe);
+//                      the detail map is drawn as a heat map (red = most detail, blue = least), like its overlay
 //   measure  (yellow)  yellow tile with ruler ticks, black lines with a red part
 //   other    (grey)    outline only, so it stays quiet
 // Each icon is [family, main part, accent part]; the accent uses the family's second colour.
@@ -264,7 +265,7 @@ const ICONS={   // [family, main part, accent part], drawn in a 24 x 24 box
  weights:['rig','<path d="M8.5 15.5l7-7"/><circle cx="6.6" cy="15.2" r="1.9" fill="#06290f" stroke-width="1"/><circle cx="8.8" cy="17.4" r="1.9" fill="#06290f" stroke-width="1"/><circle cx="15.2" cy="6.6" r="1.9" fill="#06290f" stroke-width="1"/><circle cx="17.4" cy="8.8" r="1.9" fill="#06290f" stroke-width="1"/>','<path d="M17.5 13.5c1.5 2 2.5 3.3 2.5 4.5a2.5 2.5 0 0 1-5 0c0-1.2 1-2.5 2.5-4.5z"/>'],
  texture:['surf','<path d="M4 9a2.7 2.7 0 0 1 5.3 0 2.7 2.7 0 0 1 5.4 0 2.7 2.7 0 0 1 5.3 0M4 15a2.7 2.7 0 0 1 5.3 0 2.7 2.7 0 0 1 5.4 0 2.7 2.7 0 0 1 5.3 0"/>','<path d="M6.7 12a2.7 2.7 0 0 1 5.3 0 2.7 2.7 0 0 1 5.3 0" fill="none" stroke-width="2.2" opacity=".55"/>'],
  uv:['surf','<path d="M9 4h6v5h5v6h-5v5H9v-5H4V9h5z"/>','<rect x="9" y="9" width="6" height="6"/>'],
- detail:['topo','<circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="5"/>','<circle cx="12" cy="12" r="2"/><circle cx="12" cy="3.5" r="1.2"/><circle cx="20.5" cy="12" r="1.2"/><circle cx="12" cy="20.5" r="1.2"/><circle cx="3.5" cy="12" r="1.2"/>'],
+ detail:['topo','<circle cx="12" cy="12" r="9.5" fill="#2f5bff" stroke="none"/><circle cx="12.6" cy="11.4" r="7.7" fill="#14c8e6" stroke="none"/><circle cx="13.1" cy="10.9" r="6" fill="#3ddc4a" stroke="none"/><circle cx="13.5" cy="10.5" r="4.4" fill="#ffd60a" stroke="none"/><circle cx="13.8" cy="10.2" r="2.9" fill="#ff8a1f" stroke="none"/><circle cx="14" cy="10" r="1.5" fill="#ff2a2a" stroke="none"/>',''],   // heat map: red = most detail, blue = least
  tools:['misc','<path d="M14.5 6.5a4 4 0 0 0-5 5L4 17l3 3 5.5-5.5a4 4 0 0 0 5-5l-2.5 2.5-2.5-.5-.5-2.5z"/>',''],
  terminal:['misc','<rect x="3" y="5" width="18" height="14" rx="2"/>','<path d="M7 10l3 2-3 2M12 15h5"/>'],
  retopo:['topo','<path d="M4 4h16v16H4zM4 9.3h16M4 14.7h16M9.3 4v16M14.7 4v16"/>','<circle cx="9.3" cy="9.3" r="1.4"/><circle cx="14.7" cy="9.3" r="1.4"/><circle cx="9.3" cy="14.7" r="1.4"/><circle cx="14.7" cy="14.7" r="1.4"/>'],
