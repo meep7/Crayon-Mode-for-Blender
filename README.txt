@@ -57,8 +57,10 @@ NEW IN 3.17
    since QuadriFlow only makes quads. The card shows the mesh's size now, and the preview says what % you got.
    Why the quad count can go UP: the result is all quads. A mesh of 9,754 quads + 2,118 triangles has about 10,800
    quads' worth; asking for 8,000 gives about 7,250 quads, more quads than before but fewer faces and points.
- - Icons on every panel and tool card, coloured by kind (shaping orange, rig and pose green, surface and UV purple,
-   topology blue, measuring yellow). Your own tools can choose one: register_tool(..., icon="tape").
+ - Icons on every panel and tool card. Each kind has its own colour and its own look, so a group is told apart at a glance:
+   shaping = solid dark shapes on an orange rounded tile, rig and pose = stick lines on a green circle, surface and UV =
+   white patterns on a magenta hexagon, topology = cyan wireframe with white points on a dark square, measuring = black
+   and red on a yellow tile with ruler ticks, other = grey outline. Your own tools can choose one: register_tool(..., icon="tape").
 
 NEW IN 3.16: Hurtbox sizes
  * Hurtbox sizes (tool card) measures the body standing and in a crawl pose and shows Purgatory's width, depth, height and
