@@ -71,9 +71,21 @@ def measure(ob, pxm=PXM, crouch="Crouch"):
         fwd, side = _axes(ob, r)
         stand = {"front_to_back": _span(P, fwd), "side_to_side": _span(P, side), "height": _span(P, np.array([0.0, 0.0, 1.0]))}
         low = None
-        if r is not None and crouch in posing.PRESETS:
-            posing.apply_pose(posing.to_bones(posing.PRESETS[crouch], r))
-            low = _span(_world_points(ob), np.array([0.0, 0.0, 1.0]))
+        warn = ""
+        if r is None:
+            warn = "no rig, so the crawl pose can't be set"
+        elif crouch in posing.PRESETS:
+            spec = posing.to_bones(posing.PRESETS[crouch], r)    # body parts -> this rig's bones; unmatched ones are dropped
+            if not spec:
+                warn = ("none of this rig's bones match the body parts the %s pose moves (check the rig map), so the crawl pose "
+                        "changed nothing" % crouch)
+            else:
+                posing.apply_pose(spec)
+                low = _span(_world_points(ob), np.array([0.0, 0.0, 1.0]))
+                if low > 0.95 * stand["height"]:
+                    warn = ("the %s pose lowered the body by only %.0f%% (%d bones moved): the rig map may be wrong, so crawl_height "
+                            "is left out" % (crouch, 100 * (1 - low / stand["height"]), len(spec)))
+                    low = None
     finally:
         if r is not None:
             for name, mb in saved.items():
@@ -84,7 +96,7 @@ def measure(ob, pxm=PXM, crouch="Crouch"):
            "height": _sim(stand["height"], pxm)}
     if low is not None:
         sim["crawl_height"] = _sim(low, pxm)
-    return {"standing": stand, "crouched": low, "sim": sim, "pxm": pxm, "rigged": r is not None}
+    return {"standing": stand, "crouched": low, "sim": sim, "pxm": pxm, "rigged": r is not None, "warning": warn}
 
 
 def report(m):
@@ -96,7 +108,7 @@ def report(m):
     if "crawl_height" in s:
         lines.append("  crawl_height %s  (crouched %.3f m)" % (format(s["crawl_height"], ","), m["crouched"]))
     else:
-        lines.append("  crawl_height: needs a rig to pose the crouch")
+        lines.append("  crawl_height: not measured (%s)" % (m.get("warning") or "needs a rig to pose the crouch"))
     lines.append("Copy into the character's JSON (Purgatory/data/characters/...): " + json.dumps(s))
     lines.append("These are the model's own size; Purgatory's current numbers may be padded on purpose for gameplay. "
                  "Changing them changes hits: re-record that fighter's Willow recordings.")

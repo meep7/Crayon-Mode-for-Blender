@@ -130,7 +130,8 @@ def _warp(ob, W, names, scales):
     P = _coords(me)
     if not scales or r is None:
         return P
-    saved = {pb.name: (tuple(pb.location), tuple(pb.rotation_quaternion), tuple(pb.rotation_euler), tuple(pb.scale)) for pb in r.pose.bones}
+    saved = {pb.name: (tuple(pb.location), tuple(pb.rotation_quaternion), tuple(pb.rotation_euler), tuple(pb.rotation_axis_angle),
+                       tuple(pb.scale)) for pb in r.pose.bones}
     pos_mode = r.data.pose_position
     try:
         r.data.pose_position = "POSE"
@@ -138,6 +139,7 @@ def _warp(ob, W, names, scales):
             pb.location = (0, 0, 0)
             pb.rotation_quaternion = (1, 0, 0, 0)
             pb.rotation_euler = (0, 0, 0)
+            pb.rotation_axis_angle = (0, 0, 1, 0)              # every rotation mode is cleared, whichever the bone uses
             s = scales.get(pb.name, 1.0)
             ps = 1.0
             q = pb.parent
@@ -165,8 +167,8 @@ def _warp(ob, W, names, scales):
         return out
     finally:
         for pb in r.pose.bones:
-            lo, rq, re, sc = saved[pb.name]
-            pb.location, pb.rotation_quaternion, pb.rotation_euler, pb.scale = lo, rq, re, sc
+            lo, rq, re, ra, sc = saved[pb.name]
+            pb.location, pb.rotation_quaternion, pb.rotation_euler, pb.rotation_axis_angle, pb.scale = lo, rq, re, ra, sc
         r.data.pose_position = pos_mode
         bpy.context.view_layer.update()
 
@@ -237,12 +239,13 @@ def _transfer_uvs(orig, P0, new_me):
 
 
 def _quadriflow(tmp, target, symmetric, seed):
-    """QuadriFlow on `tmp`, aiming again once if it lands more than 20% off the target; returns (faces, seconds)"""
+    """QuadriFlow on `tmp`, aiming again (up to twice) while it lands more than 15% off the target; returns (faces, seconds)"""
     t0 = time.time()
     base_me = tmp.data.copy()
     ask = target
     try:
-        for attempt in range(2):
+        tries = 3
+        for attempt in range(tries):
             prev_active = bpy.context.view_layer.objects.active
             sel = [o for o in bpy.context.view_layer.objects if o.select_get()]
             for o in sel:
@@ -258,9 +261,11 @@ def _quadriflow(tmp, target, symmetric, seed):
             bpy.context.view_layer.objects.active = prev_active
             got = len(tmp.data.polygons)
             if "FINISHED" not in r or got == 0:
-                raise RuntimeError("QuadriFlow could not remesh this mesh (it needs a closed, manifold mesh: Tidy > Check, or Blender's "
-                                   "Mesh > Clean Up, can help)")
-            if abs(got - target) <= 0.2 * target or attempt == 1:
+                raise RuntimeError("QuadriFlow refused this mesh. It needs a closed, manifold mesh whose face normals all point outward: in "
+                                   "Blender, Edit Mode > Select > Select All by Trait > Non Manifold shows the problem edges, and Mesh > "
+                                   "Normals > Recalculate Outside fixes the normals. Very dense meshes (over about 200,000 points) can be "
+                                   "refused even when clean: Shape Reduce them first.")
+            if abs(got - target) <= 0.15 * target or attempt == tries - 1:
                 break
             ask = ask * target / got                            # QuadriFlow lands near, not on, its target: aim again
             used = tmp.data
@@ -276,8 +281,7 @@ def retopo_steps(p):
     if ob.data.shape_keys is not None:
         raise RuntimeError("this mesh has shape keys (sliders, fat / muscle): apply or remove them first (Body shape > Apply to mesh), "
                            "retopologize, then rebuild the sliders")
-    if ob.mode != "OBJECT":
-        bpy.ops.object.mode_set(mode="OBJECT")
+    core.set_mode(ob, "OBJECT")
     if S:
         op_cancel()
     target = int(p.get("faces", 8000))
@@ -310,6 +314,19 @@ def retopo_steps(p):
     Pw = _warp(ob, W, names, scales) if scales else P0
     bvh0 = BVHTree.FromPolygons(P0.tolist(), [tuple(t) for t in T0])
     tries = []                                                  # (faces, similarity, mesh) for each run
+    done = False
+    try:
+        yield from _runs(ob, p, me0, P0, T0, Pw, bvh0, diag, W, names, active_group, note, ax, symmetric, aim, target, tries)
+        done = True
+    finally:
+        if not done:                                            # cancelled (or failed) mid-way: drop every trial mesh
+            for r in tries:
+                if r[4].name in bpy.data.meshes and r[4].users == 0:
+                    bpy.data.meshes.remove(r[4])
+    return S.get("msg", "")
+
+
+def _runs(ob, p, me0, P0, T0, Pw, bvh0, diag, W, names, active_group, note, ax, symmetric, aim, target, tries):
     want = target
     runs = 3 if aim > 0 else 1
     t_qf = 0.0
@@ -366,6 +383,7 @@ def retopo_steps(p):
     for r in tries:
         if r is not keep:
             bpy.data.meshes.remove(r[4])
+    tries[:] = [keep]
     n_faces, sim, worst_old, avg, new_me = keep
     yield 0.85, "carrying the weights and UV map over..."
     orig = ob.data
@@ -399,16 +417,36 @@ def retopo_steps(p):
                format(n_faces, ","), format(quads, ","), format(len(orig.polygons), ","), t_qf, sim * 100, worst_old * 100,
                avg * 100, "; ".join(note) or "plain"))
     core.log("Retopologize: " + msg, "ok")
-    return msg
+    S["msg"] = msg
+    tries.clear()                                               # handed over: the kept mesh is on the object, the rest removed
 
 
 def op_retopo(p):
     return core.run_sync(retopo_steps(p))
 
 
+def preview_alive():
+    """the preview is still on the mesh (Ctrl+Z can put the original back behind Crayon's back)"""
+    if not S:
+        return False
+    ob = bpy.data.objects.get(S["ob"])
+    return ob is not None and ob.data is not None and ob.data.name == S["new"]
+
+
+def _forget_undone():
+    orig = bpy.data.meshes.get(S.get("orig", ""))
+    if orig is not None:
+        orig.use_fake_user = False
+    S.clear()
+
+
 def op_apply(_p=None):
     if not S:
         raise RuntimeError("nothing to apply: press Preview first")
+    if not preview_alive():
+        _forget_undone()
+        raise RuntimeError("nothing applied: the preview was undone (Ctrl+Z), so the original mesh is in place. Press Preview again "
+                           "to retopologize.")
     orig = bpy.data.meshes.get(S["orig"])
     msg = "applied: %s faces in place of %s" % (format(S["faces"], ","), format(S["faces0"], ","))
     S.clear()
@@ -423,6 +461,9 @@ def op_apply(_p=None):
 def op_cancel(_p=None):
     if not S:
         return "nothing to cancel"
+    if not preview_alive():
+        _forget_undone()
+        return "nothing to cancel: the preview was already undone (Ctrl+Z)"
     ob = bpy.data.objects.get(S["ob"])
     orig = bpy.data.meshes.get(S["orig"])
     new = bpy.data.meshes.get(S["new"])
@@ -468,7 +509,7 @@ def _register_card():
 _register_card()
 core.TOOLS_RELOAD_HOOKS.append(_register_card)
 core.LONG_LABELS["retopo_preview"] = "Retopologize"
-EXTRA_STATE["retopo"] = lambda: {k: S[k] for k in ("faces0", "faces", "sim")} if S else {}
+EXTRA_STATE["retopo"] = lambda: {k: S[k] for k in ("faces0", "faces", "sim")} if preview_alive() else {}   # an undone preview is not shown
 OPS.update({"retopo_preview": retopo_steps, "retopo_apply": op_apply, "retopo_cancel": op_cancel})
 
 

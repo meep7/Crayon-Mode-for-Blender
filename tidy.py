@@ -119,17 +119,30 @@ def _need(ob=None):
     return ob
 
 
+CHUNK = 4000          # points projected per slice during Relax (a slice is about 0.1 s even on dense meshes)
+
+
+def _orig():
+    """the copy saved at Check, or None when it is gone (Ctrl+Z frees unused meshes, which leaves a dead reference)"""
+    m = S.get("orig")
+    if m is None:
+        return None
+    try:
+        m.name
+        return m
+    except ReferenceError:
+        S["orig"] = None
+        return None
+
+
 def op_check(p):
     ob = need_body()
     _no_keys(ob)
-    if S and S.get("ob") == ob.name and p.get("keep_undo"):
-        orig = S["orig"]
+    if S and S.get("ob") == ob.name and p.get("keep_undo") and _orig() is not None:
+        orig = _orig()
     else:
-        if S.get("orig") is not None:
-            try:
-                bpy.data.meshes.remove(S["orig"])
-            except Exception:
-                pass
+        if _orig() is not None:
+            bpy.data.meshes.remove(_orig())
         orig = ob.data.copy()
     faces = _part(ob, p.get("region"))
     r = report(ob, faces)
@@ -245,12 +258,16 @@ def relax_steps(p):
         new[idx] += (strength * scale[idx])[:, None] * delta[idx]
         proj = surf.find_nearest
         if ax is None:
-            for i in idx:                                      # back onto the original surface
+            for k, i in enumerate(idx):                        # back onto the original surface
+                if k and k % CHUNK == 0:                       # give Blender the screen back every few thousand points
+                    yield (it + k / len(idx)) / passes, "relaxing: pass %d of %d" % (it + 1, passes)
                 hit = proj(new[i])
                 if hit[0] is not None:
                     new[i] = hit[0]
         else:
-            for i in idx:
+            for k, i in enumerate(idx):
+                if k and k % CHUNK == 0:
+                    yield (it + k / len(idx)) / passes, "relaxing: pass %d of %d" % (it + 1, passes)
                 j = mate[i]
                 if middle[i]:                                  # on the middle line: onto the line where the surface meets the middle
                     q = new[i].copy()
@@ -335,9 +352,13 @@ def op_quads(p):
 
 def op_undo(_p=None):
     ob = _need()
+    saved = _orig()
+    if saved is None:
+        raise RuntimeError("the copy saved at Check is gone (Ctrl+Z removed it), so Undo tidy can't put it back: use Ctrl+Z, "
+                           "or press Check again before the next Relax")
     me = ob.data
     bm = bmesh.new()
-    bm.from_mesh(S["orig"])
+    bm.from_mesh(saved)
     bm.to_mesh(me)
     bm.free()
     me.update()
@@ -419,11 +440,8 @@ OPS.update({"tidy_check": op_check, "tidy_relax": relax_steps, "tidy_quads": op_
 
 
 def _on_unload():
-    if S.get("orig") is not None:
-        try:
-            bpy.data.meshes.remove(S["orig"])
-        except Exception:
-            pass
+    if _orig() is not None:
+        bpy.data.meshes.remove(_orig())
     S.clear()
 
 

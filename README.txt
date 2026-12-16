@@ -1,4 +1,4 @@
-CRAYON MODE (FOR BLENDER)  -  version 3.14
+CRAYON MODE (FOR BLENDER)  -  version 3.16
 A browser page that mirrors Blender live and lets you shape your model with sliders and your own tools. Blender 4.2 or newer (tested on 5.3).
 
 INSTALL (once)
@@ -51,13 +51,29 @@ BODY COMPOSITION (v3.2) - works on any model
 Notes: tested in Blender 5.3 (headless and the page in a browser). Extreme settings can still fold a few
 triangles (arm/torso, mouth). Relief amplitudes are first guesses; edit them per group in the table.
 
+NEW IN 3.16: Hurtbox sizes
+ * Hurtbox sizes (tool card) measures the body standing and in a crawl pose and shows Purgatory's width, depth, height and
+   crawl_height in sim units (1,000 per pixel, 41.2 px per metre by default), with a JSON snippet to copy. It only shows them:
+   hurtboxes are gameplay. If the rig's bones don't match the crawl pose, crawl_height is left out with a warning.
+ * Fixes from the Dec 16 review: a deleted target can't be replaced by a new object (session_uid); Apply or Cancel after Ctrl+Z on a
+   Retopologize preview says the preview was undone; Undo tidy after Ctrl+Z explains the saved copy is gone; Retopologize resets
+   axis-angle bones and cleans up when cancelled, aims again (up to twice) when more than 15% off the face count, and its error
+   says how to find non-manifold edges and wrong normals; Relax gives Blender the screen back every 4,000 points; the UV preview
+   notices UV edits; shape-key sliders no longer re-read the weights; an idle Crayon answers a command within 0.25 s.
+
+NEW IN 3.15: faster and safer
+ * Weights are read once and shared; Crayon idles when no page is open; edits are noticed exactly (hashes, not sums).
+ * Commands never switch to another mesh after Load; mode switches go through one safe helper; names are escaped in the page;
+   the local server only runs /api/cmd and refuses bodies over 1 MB.
+
 NEW IN 3.14: Retopologize, improved
  * Retopologize (tool card) rebuilds the whole mesh as clean quads (Blender's QuadriFlow, on a copy): exact mirrors, every new point
    on the original surface, all vertex groups (bone weights too) carried over, normalized, at most 4 bones.
  * Use detail map: more faces where the map is high. QuadriFlow spreads faces evenly over the surface it gets, so Crayon inflates
    each body part through the rig first (by the map's average over that bone's points) and maps the result back. Per body part:
-   put detail points on everything you care about (unmarked parts get fewer faces). On the Deosin, high detail on the hands took
-   their worst gap from 2.3% to 0.4% of the height at the same face count.
+   put detail points on everything you care about (unmarked parts get fewer faces). On the Deosin, high detail on the hands
+   reliably gives them a larger share of the faces; how much closer they keep to the original varies with QuadriFlow's run and the
+   Blender version (one run on 5.3: worst gap 2.3% -> 0.4% of the height, 8,418 vs 6,004 faces; on 4.2 often little change).
  * Aim for similarity %: a few runs, keeping the smallest mesh that meets it (or the closest).
  * The UV map is carried over, each new face from the island its centre lands in (faces on a seam may stretch).
  * Wire view now draws the mesh's real edges (quads show as quads, not as triangle pairs).
