@@ -292,6 +292,8 @@ function setMesh(buf,topo,same){
     gl.getExtension('OES_element_index_uint');
     gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,mesh.ib);gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,I,gl.STATIC_DRAW);
     const ed=edgesOf(I,nt);mesh.ne=ed.length;gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,mesh.eb);gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,ed,gl.STATIC_DRAW);
+    (async()=>{try{const r=await fetch('/api/edges?t='+TOKEN,{headers:H});const E=new Uint32Array(await r.arrayBuffer());   // the real face edges (quads stay quads in Wire)
+      let ok=E.length>0;for(let k=0;k<E.length&&ok;k+=97)ok=E[k]<n;if(ok&&lastMesh&&lastMesh.n===n){gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,mesh.eb);gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,E,gl.STATIC_DRAW);mesh.ne=E.length;draw()}}catch(e){}})();
   }
   gl.bindBuffer(gl.ARRAY_BUFFER,mesh.pb);gl.bufferData(gl.ARRAY_BUFFER,P,gl.DYNAMIC_DRAW);
   gl.bindBuffer(gl.ARRAY_BUFFER,mesh.nb);gl.bufferData(gl.ARRAY_BUFFER,N,gl.DYNAMIC_DRAW);
@@ -407,18 +409,20 @@ function renderGroups(keys,groups,pivots){
       box.appendChild(d)});
     if(!names.length)box.innerHTML='<div class="hint">No groups added yet. Pick one above, or press Add all groups.</div>'}
   else keys.forEach(syncSlider)}
+const toolVals={};
 function renderTools(list){
   const sig=JSON.stringify(list);if(sig===toolSig)return;toolSig=sig;const box=$('tools');box.innerHTML='';
   if(!list.length){box.innerHTML='<div class="hint">No tools yet. Put a .py file in the tools folder (see tools/example_widen.py in the add-on folder), or make a Blender text block named tool_something. Saved files reload by themselves.</div>';return}
   list.forEach(t=>{const d=document.createElement('div');d.className='tool';const b=document.createElement('b');b.textContent=t.label;d.appendChild(b);
     if(t.doc){const h=document.createElement('div');h.className='hint';h.textContent=t.doc;d.appendChild(h)}
-    const vals={};let live=false;
+    const vals=toolVals[t.id]||(toolVals[t.id]={});let live=false;   // (kept across rebuilds of the card)
+    const init=(p,def)=>{if(!(p.name in vals)||(p.type==='choice'&&!(p.options||[]).includes(vals[p.name])))vals[p.name]=def;return vals[p.name]};
     const run=()=>api('run_tool',{id:t.id,values:vals});
     (t.params||[]).forEach(p=>{
-      if(p.type==='choice'){vals[p.name]=p.default;const r=document.createElement('div');r.className='row';const l=document.createElement('label');l.textContent=p.label||p.name;const s=document.createElement('select');(p.options||[]).forEach(o=>{const op=document.createElement('option');op.value=o;op.textContent=o;if(o===p.default)op.selected=true;s.appendChild(op)});s.onchange=()=>{vals[p.name]=s.value};r.appendChild(l);r.appendChild(s);d.appendChild(r)}
-      else if(p.type==='bool'){vals[p.name]=!!p.default;const r=document.createElement('div');r.className='row';const l=document.createElement('label');l.textContent=p.label||p.name;const c=document.createElement('input');c.type='checkbox';c.checked=!!p.default;c.onchange=()=>{vals[p.name]=c.checked};r.appendChild(l);r.appendChild(c);d.appendChild(r)}
-      else if(p.type==='button'){const bt=document.createElement('button');bt.textContent=p.label||p.name;bt.onclick=()=>{vals[p.name]=true;run().then(()=>{vals[p.name]=false})};d.appendChild(bt)}
-      else{vals[p.name]=p.default;const isI=p.type==='int';slider(d,'t_'+t.id+'_'+p.name,p.label||p.name,p.min,p.max,isI?1:(p.step||0.01),p.default,v=>{vals[p.name]=v;if(p.live){if(run.t)return;run.t=setTimeout(()=>{run.t=null;run()},80)}},isI?0:2)}
+      if(p.type==='choice'){const cur=init(p,p.default);const r=document.createElement('div');r.className='row';const l=document.createElement('label');l.textContent=p.label||p.name;const s=document.createElement('select');(p.options||[]).forEach(o=>{const op=document.createElement('option');op.value=o;op.textContent=o;if(o===cur)op.selected=true;s.appendChild(op)});s.onchange=()=>{vals[p.name]=s.value};r.appendChild(l);r.appendChild(s);d.appendChild(r)}
+      else if(p.type==='bool'){const cur=!!init(p,!!p.default);const r=document.createElement('div');r.className='row';const l=document.createElement('label');l.textContent=p.label||p.name;const c=document.createElement('input');c.type='checkbox';c.checked=cur;c.onchange=()=>{vals[p.name]=c.checked};r.appendChild(l);r.appendChild(c);d.appendChild(r)}
+      else if(p.type==='button'){vals[p.name]=false;const bt=document.createElement('button');bt.textContent=p.label||p.name;bt.onclick=()=>{vals[p.name]=true;run().then(()=>{vals[p.name]=false},()=>{vals[p.name]=false})};d.appendChild(bt)}
+      else{const cur=init(p,p.default);const isI=p.type==='int';slider(d,'t_'+t.id+'_'+p.name,p.label||p.name,p.min,p.max,isI?1:(p.step||0.01),cur,v=>{vals[p.name]=v;if(p.live){if(run.t)return;run.t=setTimeout(()=>{run.t=null;run()},80)}},isI?0:2)}
     });
     const rb=document.createElement('button');rb.className='primary';rb.textContent='Run';rb.onclick=run;d.appendChild(rb);
     if(t.id==='shape_reduce'){const c=document.createElement('div');c.id='srChart';d.appendChild(c);srSig=''}
@@ -738,7 +742,7 @@ function drawDetailMarks(M){ // a small cross at each point (white) and each sug
   const bb=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,bb);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(L),gl.STREAM_DRAW);gl.enableVertexAttribArray(a);gl.vertexAttribPointer(a,3,gl.FLOAT,false,0,0);
   gl.disable(gl.DEPTH_TEST);gl.uniform4f(gl.getUniformLocation(pLine,'col'),1,1,1,1);gl.drawArrays(gl.LINES,0,L.length/3);gl.enable(gl.DEPTH_TEST);gl.deleteBuffer(bb)}
 // ---------------- UV preview: a flat view of the UV map and the same colours on the mirror
-let uvData=null,uvVer=-1,uvSrc='current',uvView={z:1,x:0,y:0},uv3dBuf=null,uv3dKey='';
+let uvStale=false,uvData=null,uvVer=-1,uvSrc='current',uvView={z:1,x:0,y:0},uv3dBuf=null,uv3dKey='';
 const uvReq=src=>{uvSrc=src;api('uv_preview',{source:src,color:$('uvColor').value})};
 $('uvShow').onclick=()=>uvReq('current');$('uvUnwrap').onclick=()=>uvReq('unwrap');$('uvOff').onclick=()=>api('uv_off',{});
 $('uvColor').onchange=()=>{if(uvData)uvReq(uvSrc)};$('uv3d').onchange=()=>draw();
@@ -756,14 +760,20 @@ function drawUV2D(){const c=$('uvCanvas');if(!uvData){c.style.display='none';ret
   g.strokeStyle='#262b36';for(let k=1;k<4;k++){g.beginPath();g.moveTo(X(k/4),Y(0));g.lineTo(X(k/4),Y(1));g.moveTo(X(0),Y(k/4));g.lineTo(X(1),Y(k/4));g.stroke()}
   const U=uvData.uv,st=uvData.starts,ct=uvData.counts,C=uvData.cols;g.lineWidth=Math.max(0.3,Math.min(1,0.4*uvView.z));g.strokeStyle='rgba(0,0,0,0.55)';
   for(let f=0;f<st.length;f++){const s=st[f],n=ct[f];g.beginPath();g.moveTo(X(U[s*2]),Y(U[s*2+1]));for(let k=1;k<n;k++)g.lineTo(X(U[(s+k)*2]),Y(U[(s+k)*2+1]));g.closePath();
-    g.fillStyle='rgb('+Math.round(C[f*3]*255)+','+Math.round(C[f*3+1]*255)+','+Math.round(C[f*3+2]*255)+')';g.fill();if(uvView.z*S>W*0.6||st.length<6000)g.stroke()}}
+    g.fillStyle='rgb('+Math.round(C[f*3]*255)+','+Math.round(C[f*3+1]*255)+','+Math.round(C[f*3+2]*255)+')';g.fill();if(st.length<6000||(st.length<60000&&uvView.z>2))g.stroke()}}
 async function renderUV(u){
   if(!u||!u.on){if(uvData){uvData=null;uv3dKey='';drawUV2D();$('uvInfo').textContent='';draw()}return}
-  $('uvInfo').textContent=u.name+': '+u.faces.toLocaleString()+' faces, '+u.islands+' islands, '+Math.round(u.used*100)+'% of the square used'+(u.outside?', '+u.outside+' corners outside 0-1':'')+(u.stretched?', '+u.stretched+' faces stretched or squashed over 2x':'')+'.';
-  if(u.ver===uvVer)return;uvVer=u.ver;const r=await fetch('/api/uv?t='+TOKEN,{headers:H});uvData=await r.json();if(!uvData.on)uvData=null;uv3dKey='';drawUV2D();draw()}
+  uvStale=!!u.stale;$('uvCanvas').style.opacity=uvStale?0.35:1;
+  $('uvInfo').textContent=(uvStale?'The mesh has changed since this preview: press Show UV map (or Unwrap preview) again. ':'')+u.name+': '+u.faces.toLocaleString()+' faces, '+u.islands+' islands, '+Math.round(u.used*100)+'% of the square used'+(u.outside?', '+u.outside+' corners outside 0-1':'')+(u.stretched?', '+u.stretched+' faces stretched or squashed over 2x':'')+'.';
+  if(u.ver===uvVer)return;uvVer=u.ver;const r=await fetch('/api/uv?t='+TOKEN,{headers:H});const buf=await r.arrayBuffer();
+  const hd=new Uint32Array(buf,0,4),nf=hd[1],nl=hd[2],nt=hd[3];let o=16;          // binary: header, uv, starts, counts, tri_face, colours
+  if(!nf){uvData=null}else{const uv=new Float32Array(buf,o,nl*2);o+=nl*8;const st=new Uint32Array(buf,o,nf);o+=nf*4;const ct=new Uint32Array(buf,o,nf);o+=nf*4;
+    const tf=new Uint32Array(buf,o,nt);o+=nt*4;const c8=new Uint8Array(buf,o,nf*3);const C=new Float32Array(nf*3);for(let k=0;k<nf*3;k++)C[k]=c8[k]/255;
+    uvData={on:true,ver:hd[0],uv:uv,starts:st,counts:ct,tri_face:tf,cols:C}}
+  uv3dKey='';drawUV2D();draw()}
 const pFace=prog(`attribute vec3 p;attribute vec3 c;attribute vec3 n;uniform mat4 mvp;varying vec3 vc;varying vec3 vn;void main(){vc=c;vn=n;gl_Position=mvp*vec4(p,1.);}`,
   `precision mediump float;varying vec3 vc;varying vec3 vn;void main(){float l=abs(dot(normalize(vn),normalize(vec3(.35,-.5,.8))));gl_FragColor=vec4(vc*(.45+.55*l),1.);}`);
-function uvFaceReady(){return uvData&&$('uv3d').checked&&lastMesh&&uvData.tri_face&&uvData.tri_face.length===lastMesh.nt}
+function uvFaceReady(){return uvData&&!uvStale&&$('uv3d').checked&&lastMesh&&uvData.tri_face&&uvData.tri_face.length===lastMesh.nt}
 function drawUVFaces(M){
   const key=uvVer+':'+lastMesh.nt+':'+(lastMesh.ver||0)+':'+lastMesh.P.length+':'+lastMesh.P[0]+':'+lastMesh.P[lastMesh.P.length-1];
   if(key!==uv3dKey){uv3dKey=key;const P=lastMesh.P,I=lastMesh.I,nt=lastMesh.nt,TF=uvData.tri_face,C=uvData.cols;

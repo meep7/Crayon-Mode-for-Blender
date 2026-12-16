@@ -24,7 +24,7 @@ except ImportError:                                  # (Python older than 3.7)
     class ThreadingHTTPServer(ThreadingMixIn, HTTPServer):
         daemon_threads = True
 
-VERSION = "crayon_v3_12"
+VERSION = "crayon_v3_14"
 HOST = "127.0.0.1"
 PORT = 8765
 BODY_NAME = "Deosin_Body"
@@ -80,6 +80,25 @@ SLOW_OPS = {"sym_check": "Checking symmetry", "sym_snap": "Snapping the sides", 
             "dm_clear": "Updating the detail map", "dm_show": "Updating the detail map", "sr_apply": "Applying",
             "wt_normalize": "Normalizing weights", "wt_smooth": "Smoothing weights", "cm_build": "Building body composition",
             "dm_suggest": "Finding detail suggestions"}
+
+
+def ui_ctx():
+    """a window / 3D view context for operators run from Crayon's timer (in Blender's window a timer has no window of its own;
+    some operators need one). Empty when Blender runs without a window (tests): the operators then use the plain context."""
+    try:
+        wm = bpy.context.window_manager
+        for win in wm.windows:
+            for area in win.screen.areas:
+                if area.type == "VIEW_3D":
+                    region = next((r for r in area.regions if r.type == "WINDOW"), None)
+                    out = {"window": win, "screen": win.screen, "area": area}
+                    if region is not None:
+                        out["region"] = region
+                    return out
+            return {"window": win, "screen": win.screen}
+    except Exception:
+        pass
+    return {}
 
 
 def run_sync(r):
@@ -251,10 +270,21 @@ def load(name=None):
     return msg
 
 
+UNLOAD_HOOKS = []                # each tool's "let go of anything pending" (previews put back, state cleared), run by unload()
+
+
 def unload():
+    if PROGRESS["on"]:
+        PROGRESS["cancel"] = True                       # a long job stops at its next slice
+    for hook in list(UNLOAD_HOOKS):
+        try:
+            hook()
+        except Exception as ex:                          # (after File > Open the old objects may already be gone)
+            print("Crayon Mode: unload hook %s: %s" % (getattr(hook, "__module__", "?"), ex))
     LOADED["on"] = False
     TARGET["name"] = None
     CACHE.forget()
+    CACHE.pending_read = None                           # a queued first read of the mesh that was let go
     CACHE.status = "no mesh loaded"
     log("unloaded: no mesh is read until you press Load", "file")
     return "unloaded: no mesh is read until you press Load"
@@ -390,6 +420,9 @@ class MeshCache:
             t = np.empty(len(me.loop_triangles) * 3, dtype=np.int32)
             me.loop_triangles.foreach_get("vertices", t)
             self.tris = t.reshape(-1, 3)
+            ed = np.empty(len(me.edges) * 2, dtype=np.uint32)     # the mesh's real edges, for the page's Wire view (not triangle sides)
+            me.edges.foreach_get("vertices", ed)
+            self.edge_bytes = ed.tobytes()
             self.topo_key = topo_key
             self.topo_version = getattr(self, "topo_version", 0) + 1
         M = np.array([list(row) for row in ob.matrix_world], dtype=np.float64)
@@ -748,7 +781,7 @@ class Link:
             except Exception as ex:
                 self.last_log = "tool reload error: %s" % ex
         pend = getattr(CACHE, "pending_read", None)
-        if pend == "show" and not PROGRESS["on"]:
+        if pend == "show" and not PROGRESS["on"] and LOADED["on"]:
             ob = body()
             PROGRESS.update(on=True, name="load", label="Loading %s" % (ob.name if ob else "the mesh"), frac=None, cancel=False,
                             text="reading %s vertices for the mirror..." % (format(len(ob.data.vertices), ",") if ob else "the"), t0=time.time())
@@ -932,9 +965,11 @@ class Link:
                     if PROGRESS["on"]:
                         PROGRESS["cancel"] = True
                     return self._send(200, json.dumps({"ok": True, "message": "cancelling" if PROGRESS["on"] else "nothing to cancel"}).encode("utf-8"))
+                if path == "/api/edges":                        # the real edges of the mesh on the mirror (for Wire)
+                    return self._send(200, getattr(CACHE, "edge_bytes", b""), "application/octet-stream")
                 if path == "/api/uv":                           # the UV preview's full data (large: fetched when its version changes)
                     from . import uvpreview
-                    return self._send(200, uvpreview.uv_json().encode("utf-8"))
+                    return self._send(200, uvpreview.uv_bytes(), "application/octet-stream")
                 if path == "/api/log":
                     since = int((parse_qs(urlparse(self.path).query).get("since") or ["0"])[0] or 0)
                     lines = [list(x) for x in list(LOG) if x[0] > since]

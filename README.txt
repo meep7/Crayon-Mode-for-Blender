@@ -1,11 +1,10 @@
-CRAYON MODE (FOR BLENDER)  -  version 3.12
-A browser page that mirrors Blender live and lets you shape your model with sliders and your own tools. Blender 2.82 or newer.
+CRAYON MODE (FOR BLENDER)  -  version 3.14
+A browser page that mirrors Blender live and lets you shape your model with sliders and your own tools. Blender 4.2 or newer (tested on 5.3).
 
 INSTALL (once)
  0. To make the zip from the repo: python extras/build_zip.py  (writes dist/Crayon Mode (For Blender).zip).
  1. Blender 4.2 or newer (tested on 5.3): drag the zip into Blender, or Edit > Preferences > Get Extensions > the v menu (top right) > Install from Disk...
     It installs as an extension and is enabled straight away (it shows as "Crayon Mode (For Blender)" under Add-ons).
-    Blender 2.82 - 4.1: Edit > Preferences > Add-ons > Install... > pick the zip > tick "Development: Crayon Mode (For Blender)".
     (Moving from an older install on 4.2+: remove the old "Crayon Mode" in Add-ons first, so there aren't two copies.)
  2. In the add-on's preferences set "My tools folder" (suggested: C:\Users\<you>\CrayonMode\tools). Leave autostart on.
     Blender now starts Crayon Mode by itself and opens the page. Sidebar (N) > Crayon tab: Start / Stop / Open page / Open tools folder.
@@ -49,8 +48,20 @@ BODY COMPOSITION (v3.2) - works on any model
 4. "Rebuild bones relief" regenerates the bones (ribs, collarbone, cheekbones). You can sculpt the
    cm_bones shape key by hand ("Sculpt relief"). Relief strength can go above 1 for more visible bones.
 5. "Apply to mesh" bakes the result (only works if no other shape keys exist).
-Notes: tested in Blender 5.3 headless only, not in 2.82. Extreme settings can still fold a few
+Notes: tested in Blender 5.3 (headless and the page in a browser). Extreme settings can still fold a few
 triangles (arm/torso, mouth). Relief amplitudes are first guesses; edit them per group in the table.
+
+NEW IN 3.14: Retopologize, improved
+ * Retopologize (tool card) rebuilds the whole mesh as clean quads (Blender's QuadriFlow, on a copy): exact mirrors, every new point
+   on the original surface, all vertex groups (bone weights too) carried over, normalized, at most 4 bones.
+ * Use detail map: more faces where the map is high. QuadriFlow spreads faces evenly over the surface it gets, so Crayon inflates
+   each body part through the rig first (by the map's average over that bone's points) and maps the result back. Per body part:
+   put detail points on everything you care about (unmarked parts get fewer faces). On the Deosin, high detail on the hands took
+   their worst gap from 2.3% to 0.4% of the height at the same face count.
+ * Aim for similarity %: a few runs, keeping the smallest mesh that meets it (or the closest).
+ * The UV map is carried over, each new face from the island its centre lands in (faces on a seam may stretch).
+ * Wire view now draws the mesh's real edges (quads show as quads, not as triangle pairs).
+ * Limits: whole mesh only; no edge loops lined up at the joints yet (QuadriFlow's edges spiral around limbs).
 
 NEW IN 3.12: Tidy and UV preview
  * Tidy (tool card): Check counts quads, triangles, n-gons, poles (3 or 5+ edges in quad areas), thin faces and spacing
