@@ -47,12 +47,7 @@ def _region_faces(ob, region):
     vg = ob.vertex_groups.get(region)
     if vg is None:
         raise RuntimeError("no vertex group named " + region)
-    inside = np.zeros(len(me.vertices), dtype=bool)
-    gi = vg.index
-    for v in me.vertices:
-        for g in v.groups:
-            if g.group == gi and g.weight >= 0.5:
-                inside[v.index] = True
+    inside = core.group_weights(ob, region) >= 0.5
     faces = [p.index for p in me.polygons if all(inside[i] for i in p.vertices)]
     if not faces:
         raise RuntimeError("vertex group %s has no faces with weight 0.5 or more" % region)
