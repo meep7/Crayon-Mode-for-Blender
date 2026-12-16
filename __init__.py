@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Crayon Mode (For Blender)",
     "author": "Dom + Claude",
-    "version": (3, 15, 1),
+    "version": (3, 16, 0),
     "blender": (4, 2, 0),
     "location": "3D Viewport > Sidebar (N) > Crayon",
     "description": "Browser page that mirrors Blender and runs your own tools (shape, pose, weights, topology)",
@@ -34,6 +34,7 @@ from . import uvpreview  # noqa: F401  (UV preview with placeholder colours)
 from . import retopo  # noqa: F401  (Retopologize: clean quads with QuadriFlow)
 from . import tidy  # noqa: F401  (Tidy: check the layout, relax, join quads)
 from . import shapereduce  # noqa: F401  (Shape Reduce: fewer vertices in one part, keeping its shape)
+from . import hurtbox  # noqa: F401  (Hurtbox sizes: the body measured in Purgatory units)
 from . import texture_ui  # (the same textures from Blender's sidebar and Edit Mode's Face menu)
 
 
