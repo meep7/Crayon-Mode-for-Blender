@@ -146,13 +146,8 @@ def values(ob, s=None):
                 if t < best[v]:
                     best[v] = t
                     vals[v] = base + (float(p["detail"]) - base) * _fade(t, float(p.get("hardness", 0.3)))
-    pg = ob.vertex_groups.get(PAINT)
-    if pg is not None:
-        gi = pg.index
-        for v in me.vertices:
-            for g in v.groups:
-                if g.group == gi:
-                    vals[v.index] += g.weight - 0.5
+    if ob.vertex_groups.get(PAINT) is not None:
+        vals += core.group_weights(ob, PAINT, default=0.5) - 0.5     # points not in the touch-up layer add nothing
     vals = np.clip(vals, 0.0, 1.0)
     CACHE.update(key=key, vals=vals)
     return vals
@@ -180,14 +175,7 @@ def read(ob):
     vg = ob.vertex_groups.get(GROUP)
     if vg is None:
         return None
-    n = len(ob.data.vertices)
-    d = np.full(n, 0.5)
-    gi = vg.index
-    for v in ob.data.vertices:
-        for g in v.groups:
-            if g.group == gi:
-                d[v.index] = g.weight
-    return d
+    return core.group_weights(ob, GROUP, default=0.5)
 
 
 def factor(d, strength=1.0):

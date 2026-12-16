@@ -9,6 +9,7 @@ import json
 import numpy as np
 import bpy
 
+from . import core
 from .core import GS_PREFIX, CACHE, OPS, body, rig
 
 AXES = ("u", "x", "y", "z")
@@ -20,15 +21,7 @@ def key_name(group, axis):
 
 
 def weights_of(ob, gname):
-    g = ob.vertex_groups.get(gname)
-    w = np.zeros(len(ob.data.vertices))
-    if g is None:
-        return w
-    for v in ob.data.vertices:
-        for ge in v.groups:
-            if ge.group == g.index:
-                w[v.index] = ge.weight
-    return w
+    return core.group_weights(ob, gname)
 
 
 def pivot_point(ob, gname, w, P, mode):

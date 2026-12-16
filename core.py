@@ -6,6 +6,7 @@ import secrets
 import threading
 import time
 import traceback
+import zlib
 import inspect
 from collections import deque
 import webbrowser
@@ -168,14 +169,13 @@ def need_rig():
 def group(name):
     """vertex-group weights of the body as a numpy array (zeros when the group does not exist)"""
     ob = need_body()
-    g = ob.vertex_groups.get(name)
-    if g is None:
-        return np.zeros(len(ob.data.vertices))
-    W = weight_table(ob)
-    return W[:, g.index].copy()
+    return group_weights(ob, name)
 
 
-_WT = {"key": None, "W": None, "dirty": True, "ver": 0}
+IDLE_AFTER = 10.0                # seconds without a page asking for the state before the pump idles
+IDLE_WAKE = 1.0                  # how often an idle pump still wakes (commands queued from the page wake it fully)
+
+_WT = {"key": None, "W": None, "M": None, "dirty": True, "ver": 0}
 
 
 def weights_changed(_ob=None):
@@ -183,22 +183,55 @@ def weights_changed(_ob=None):
     _WT["dirty"] = True
 
 
+def _read_weights(ob):
+    """(vertices x vertex groups) weights, read from Blender. There is no bulk read for vertex-group weights in
+    Blender's Python API, so this walks each vertex once, collects flat arrays, and fills the matrix in one step."""
+    me = ob.data
+    rows, cols, vals = [], [], []
+    ra, ca, va = rows.append, cols.append, vals.append
+    for v in me.vertices:
+        i = v.index
+        for ge in v.groups:
+            ra(i)
+            ca(ge.group)
+            va(ge.weight)
+    W = np.zeros((len(me.vertices), max(len(ob.vertex_groups), 1)))
+    M = np.zeros(W.shape, dtype=bool)                       # in the group at all (a weight of 0 still counts)
+    if rows:
+        c = np.asarray(cols, dtype=np.int64)
+        ok = c < W.shape[1]                                 # a stale group index (group just removed) is ignored
+        r = np.asarray(rows, dtype=np.int64)[ok]
+        W[r, c[ok]] = np.asarray(vals, dtype=float)[ok]
+        M[r, c[ok]] = True
+    return W, M
+
+
 def weight_table(ob):
-    """(vertices x vertex groups) array of all weights, read once and kept until the weights change"""
+    """(vertices x vertex groups) array of all weights, read once and kept until the weights change: Blender's own
+    weight edits are seen by the depsgraph handler, Crayon's own by weights_changed(), and adding, removing or
+    renaming a group changes the key. Callers must not change the array in place (it is shared)."""
     me = ob.data
     key = (ob.name, me.name, len(me.vertices), len(ob.vertex_groups), tuple(g.name for g in ob.vertex_groups))
-    stale = time.time() - _WT.get("t", 0.0) > 2.0 and not getattr(CACHE, "fast", False)    # safety net for edits Blender does not report
-    if _WT["dirty"] or stale or _WT["key"] != key or _WT["W"] is None:
-        n = len(me.vertices)
-        W = np.zeros((n, max(len(ob.vertex_groups), 1)))
-        for v in me.vertices:
-            for ge in v.groups:
-                W[v.index, ge.group] = ge.weight
+    if _WT["dirty"] or _WT["key"] != key or _WT["W"] is None:
+        W, M = _read_weights(ob)
         old = _WT["W"]
         if old is None or old.shape != W.shape or not np.array_equal(old, W):
             _WT["ver"] += 1
-        _WT.update(key=key, W=W, dirty=False, t=time.time())
+        _WT.update(key=key, W=W, M=M, dirty=False, t=time.time())
     return _WT["W"]
+
+
+def group_weights(ob, name, default=0.0):
+    """one vertex group's weights as a new array (default where a vertex is not in the group, or the group is
+    missing). Every module reads single groups through this, so they share the cached table."""
+    g = ob.vertex_groups.get(name)
+    if g is None:
+        return np.full(len(ob.data.vertices), float(default))
+    W = weight_table(ob)
+    col = W[:, g.index].copy()
+    if default != 0.0:
+        col[~_WT["M"][:, g.index]] = float(default)
+    return col
 
 
 def weights_version(ob):
@@ -391,17 +424,21 @@ class MeshCache:
         base, mix, kbs = self.basis_arrays(ob)
         r = rig()
         pbs = list(r.pose.bones) if r is not None else []
-        bones_sig = 0.0
+        # exact fingerprints (hashes of the raw numbers): sums could miss edits that cancel out, such as one point
+        # moved +0.1 and another -0.1
+        bones_sig = 0
         if r is not None:
-            for b in r.data.bones:
-                bones_sig += float(b.head_local[0] + 2 * b.head_local[1] + 3 * b.head_local[2])
-        pose_sig = 0.0
+            heads = np.empty(len(r.data.bones) * 3, dtype=np.float32)
+            r.data.bones.foreach_get("head_local", heads)
+            bones_sig = zlib.crc32(heads.tobytes())
         posed = False
-        for i, pb in enumerate(pbs):
-            flat = np.array([v for row in pb.matrix_basis for v in row])
-            if np.abs(flat - np.eye(4).ravel()).max() > 1e-6:
-                posed = True
-            pose_sig += float(flat @ (np.arange(16) * 0.37 + 1.0 + i * 0.011))
+        pose_sig = 0
+        if pbs:
+            mats = np.empty(len(pbs) * 16, dtype=np.float32)
+            r.pose.bones.foreach_get("matrix_basis", mats)
+            mats = mats.reshape(-1, 16)
+            posed = bool(np.abs(mats - np.eye(4, dtype=np.float32).ravel()).max() > 1e-6)
+            pose_sig = zlib.crc32(mats.tobytes())
         sliders = [(kb.name, round(kb.value, 5)) for kb in kbs]
         gnames = tuple(g.name for g in ob.vertex_groups)
         pivots = ob.get("link_gs_pivots") or "{}"
@@ -409,8 +446,8 @@ class MeshCache:
         heat_sum = HEAT_SUM_HOOK[0](ob) if (ov[0] != "none" and HEAT_SUM_HOOK[0] is not None) else 0.0   # checksum of weights, so edits show up
         topo = topology_sig(me)
         mods = modifier_sig(ob)
-        sig = (gnames, pivots, ob.name, n, round(float(base.sum()), 4), round(float(np.abs(base).sum()), 3), tuple(sliders), round(bones_sig, 4),
-               round(pose_sig, 5), ov, round(heat_sum, 4), tuple(round(v, 6) for row in ob.matrix_world for v in row), topo, mods)
+        sig = (gnames, pivots, ob.name, n, zlib.crc32(np.ascontiguousarray(base).tobytes()), tuple(sliders), bones_sig,
+               pose_sig, ov, round(heat_sum, 4), tuple(round(v, 6) for row in ob.matrix_world for v in row), topo, mods)
         if sig == self.sig:
             return False
         self.sig = sig
@@ -781,6 +818,9 @@ class Link:
             except Exception as ex:
                 self.last_log = "tool reload error: %s" % ex
         pend = getattr(CACHE, "pending_read", None)
+        busy = ran or pend or getattr(self, "gen", None) is not None or not self.jobs.empty() or PROGRESS["on"]
+        if not busy and time.time() - getattr(self, "last_ask", 0.0) > IDLE_AFTER:
+            return IDLE_WAKE if self.running else None      # no page has asked for a while: skip the mesh re-read and the state build
         if pend == "show" and not PROGRESS["on"] and LOADED["on"]:
             ob = body()
             PROGRESS.update(on=True, name="load", label="Loading %s" % (ob.name if ob else "the mesh"), frac=None, cancel=False,
@@ -896,6 +936,7 @@ class Link:
 
     # --- http side
     def call(self, fn, arg, timeout=15.0, name=""):
+        self.last_ask = time.time()                     # a command counts as a page being there
         job = Job(fn, arg, name)
         self.jobs.put(job)
         if not job.done.wait(timeout):
@@ -960,6 +1001,7 @@ class Link:
                     with open(os.path.join(PKG_DIR, "web", "index.html"), "rb") as f:
                         return self._send(200, f.read(), "text/html; charset=utf-8")
                 if path == "/api/state":
+                    link.last_ask = time.time()                 # a page is watching: the pump stays at full speed
                     return self._send(200, link.state_json().encode("utf-8"))
                 if path == "/api/cancel":                       # answered straight away, even while a long command runs
                     if PROGRESS["on"]:
