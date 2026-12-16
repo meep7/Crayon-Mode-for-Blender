@@ -24,7 +24,7 @@ except ImportError:                                  # (Python older than 3.7)
     class ThreadingHTTPServer(ThreadingMixIn, HTTPServer):
         daemon_threads = True
 
-VERSION = "crayon_v3_10"
+VERSION = "crayon_v3_11"
 HOST = "127.0.0.1"
 PORT = 8765
 BODY_NAME = "Deosin_Body"
@@ -78,7 +78,8 @@ PROGRESS = {"on": False, "name": "", "label": "", "frac": None, "text": "", "t0"
 SLOW_OPS = {"sym_check": "Checking symmetry", "sym_snap": "Snapping the sides", "sym_rebuild": "Rebuilding one side",
             "sym_mirror_weights": "Mirroring weights", "dm_add": "Updating the detail map", "dm_delete": "Updating the detail map",
             "dm_clear": "Updating the detail map", "dm_show": "Updating the detail map", "sr_apply": "Applying",
-            "wt_normalize": "Normalizing weights", "wt_smooth": "Smoothing weights", "cm_build": "Building body composition"}
+            "wt_normalize": "Normalizing weights", "wt_smooth": "Smoothing weights", "cm_build": "Building body composition",
+            "dm_suggest": "Finding detail suggestions"}
 
 
 def run_sync(r):

@@ -147,6 +147,11 @@ table.meas td.d{color:#8d94a5;text-align:right;width:56px}
 <div class="row"><label>Where circles overlap</label><select id="dmMode"><option value="overlap">Overlapping: effects add up</option><option value="nearest">Non-overlapping: closest point only</option></select></div>
 <div class="row"><label>Mirror new points</label><input type="checkbox" id="dmMirror" checked></div>
 <div id="dmBase"></div>
+<details id="dmSugBox"><summary><b>Suggest points</b> <span class="hint">from the shape, the outline and the joints</span></summary>
+<div class="hint">Crayon scores every point: Curvature (sharp bends: nose, lips, fingers), Outline (edges seen from the front and side) and Joints (where the rig bends). Preview shows the score as a heat map and yellow crosses where points would go; then add them or replace yours. On a symmetric mesh they come in mirrored pairs.</div>
+<div id="dmSugSl"></div>
+<div class="btns"><button id="dmSugPrev">Preview suggestions</button><button id="dmSugAdd">Add them</button><button id="dmSugRep">Replace with them</button></div>
+</details>
 <div id="dmPoints"></div>
 <h3>Your tools</h3>
 <div class="btns"><button id="bReload">Reload tools</button></div>
@@ -670,9 +675,17 @@ $('dmCursor').onclick=()=>api('dm_add',{});$('dmShow').onclick=()=>api('dm_show'
 $('dmClear').onclick=()=>{if(confirm('Remove every detail point?'))api('dm_clear',{})};
 $('dmMode').onchange=()=>api('dm_settings',{mode:$('dmMode').value});$('dmMirror').onchange=()=>api('dm_settings',{mirror:$('dmMirror').checked});
 const dmBaseIn=slider($('dmBase'),'dm_base','Base level (outside the points) %',0,100,1,50,v=>{clearTimeout(dmBaseIn.t);dmBaseIn.t=setTimeout(()=>api('dm_settings',{base:v/100}),120)},0);
+const dmSug={curvature:1,silhouette:0.3,joints:0.6,count:20,size:0.06,threshold:0.35};
+slider($('dmSugSl'),'dms_c','Curvature',0,1,0.05,1,v=>dmSug.curvature=v,2);slider($('dmSugSl'),'dms_s','Outline',0,1,0.05,0.3,v=>dmSug.silhouette=v,2);
+slider($('dmSugSl'),'dms_j','Joints',0,1,0.05,0.6,v=>dmSug.joints=v,2);slider($('dmSugSl'),'dms_n','Most points',2,60,1,20,v=>dmSug.count=v,0);
+slider($('dmSugSl'),'dms_r','Point size (% of height)',1,20,0.5,6,v=>dmSug.size=v/100,1);slider($('dmSugSl'),'dms_t','Only scores above %',5,90,1,35,v=>dmSug.threshold=v/100,0);
+$('dmSugPrev').onclick=()=>api('dm_suggest',Object.assign({},dmSug));
+$('dmSugAdd').onclick=()=>api('dm_suggest',Object.assign({apply:'add'},dmSug));
+$('dmSugRep').onclick=()=>{if(confirm('Replace all your detail points with the suggestions?'))api('dm_suggest',Object.assign({apply:'replace'},dmSug))};
+let dmSugPts=[];
 function dmSend(id,field,v){const k=id+field;clearTimeout(dmSend[k]);dmSend[k]=setTimeout(()=>api('dm_set',{id,[field]:v}),120)}
 function renderDetail(d){
-  if(!d)return;dmPts=d.points||[];dmSize=d.size||1;
+  if(!d)return;dmPts=d.points||[];dmSize=d.size||1;dmSugPts=d.suggest||[];
   if(document.activeElement!==$('dmMode'))$('dmMode').value=d.mode||'overlap';$('dmMirror').checked=d.mirror!==false;
   if((Date.now()-(busy['dm_base']||0))>600)dmBaseIn.value=Math.round((d.base??0.5)*100);
   const sig=JSON.stringify(dmPts.map(p=>[p.id,p.name,p.twin||0]))+dmSize;
@@ -708,9 +721,11 @@ function pickSurface(cx,cy){ // the point of the mirror's mesh under the mouse (
     const qx=sy*e1z-sz*e1y,qy=sz*e1x-sx*e1z,qz=sx*e1y-sy*e1x;const v=(d[0]*qx+d[1]*qy+d[2]*qz)*id;if(v<0||u+v>1)continue;
     const s=(e2x*qx+e2y*qy+e2z*qz)*id;if(s>0&&s<best)best=s}
   return best<Infinity?[o[0]+d[0]*best,o[1]+d[1]*best,o[2]+d[2]*best]:null}
-function drawDetailMarks(M){ // a small cross at each point, drawn on top
-  if(!dmPts.length)return;const L=[];const k=dmSize*0.012;
-  dmPts.forEach(p=>{const w=p.world;if(!w)return;L.push(w[0]-k,w[1],w[2],w[0]+k,w[1],w[2],w[0],w[1]-k,w[2],w[0],w[1]+k,w[2],w[0],w[1],w[2]-k,w[0],w[1],w[2]+k)});
+function drawDetailMarks(M){ // a small cross at each point (white) and each suggestion (yellow), drawn on top
+  if(!dmPts.length&&!dmSugPts.length)return;const k=dmSize*0.012;
+  const cross=(L,w)=>L.push(w[0]-k,w[1],w[2],w[0]+k,w[1],w[2],w[0],w[1]-k,w[2],w[0],w[1]+k,w[2],w[0],w[1],w[2]-k,w[0],w[1],w[2]+k);
+  const S=[];dmSugPts.forEach(w=>cross(S,w));if(S.length)drawLinesTop(M,S,[1,0.83,0.23,1]);
+  const L=[];dmPts.forEach(p=>{if(p.world)cross(L,p.world)});if(!L.length)return;
   resetAttribs();gl.useProgram(pLine);gl.uniformMatrix4fv(gl.getUniformLocation(pLine,'mvp'),false,M);const a=gl.getAttribLocation(pLine,'p');
   const bb=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,bb);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(L),gl.STREAM_DRAW);gl.enableVertexAttribArray(a);gl.vertexAttribPointer(a,3,gl.FLOAT,false,0,0);
   gl.disable(gl.DEPTH_TEST);gl.uniform4f(gl.getUniformLocation(pLine,'col'),1,1,1,1);gl.drawArrays(gl.LINES,0,L.length/3);gl.enable(gl.DEPTH_TEST);gl.deleteBuffer(bb)}
@@ -749,6 +764,9 @@ function renderProgress(p){
   if(p.frac==null){f.classList.add('busy');$('progPct').textContent='';$('progTime').textContent=fmtS(p.elapsed||0)}
   else{f.classList.remove('busy');f.style.width=(p.frac*100).toFixed(1)+'%';$('progPct').textContent=Math.round(p.frac*100)+'%';
     const left=p.frac>0.03?(p.elapsed||0)*(1-p.frac)/p.frac:null;$('progTime').textContent=fmtS(p.elapsed||0)+(left!=null?', about '+fmtS(left)+' left':'')}}
+function drawLinesTop(M,L,col){resetAttribs();gl.useProgram(pLine);gl.uniformMatrix4fv(gl.getUniformLocation(pLine,'mvp'),false,M);const a=gl.getAttribLocation(pLine,'p');
+  const bb=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,bb);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(L),gl.STREAM_DRAW);gl.enableVertexAttribArray(a);gl.vertexAttribPointer(a,3,gl.FLOAT,false,0,0);
+  gl.disable(gl.DEPTH_TEST);gl.uniform4f(gl.getUniformLocation(pLine,'col'),col[0],col[1],col[2],col[3]);gl.drawArrays(gl.LINES,0,L.length/3);gl.enable(gl.DEPTH_TEST);gl.deleteBuffer(bb)}
 // ---------------- Terminal: what Blender and this page report (errors, slow steps, loads, connection)
 const termEl=$('term');let termSeen=0,termOnceSet=new Set(),downSince=0,lastOk=0,pageBad=new Set();
 const TERM_COL={error:'#ff6b6b',slow:'#ffd43b',page:'#ff922b',file:'#74c0fc',ok:'#8ce99a',info:'#c1c7d6',conn:'#ff922b'};
