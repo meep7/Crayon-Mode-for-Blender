@@ -16,6 +16,7 @@ from mathutils.bvhtree import BVHTree
 
 from . import core
 from .core import OPS, OVERLAY, EXTRA_OVERLAYS, need_body
+from .core import set_mode
 
 S = {}          # from Check: the original mesh copy, the part, the original surface, the report
 SHARP_DEG = 30.0
@@ -33,8 +34,7 @@ def _no_keys(ob):
     if ob.data.shape_keys is not None:
         raise RuntimeError("this mesh has shape keys (sliders, fat / muscle): apply or remove them first (Body shape > Apply to mesh), "
                            "tidy, then rebuild the sliders")
-    if ob.mode != "OBJECT":
-        bpy.ops.object.mode_set(mode="OBJECT")
+    set_mode(ob, "OBJECT")
 
 
 def _coords(me):

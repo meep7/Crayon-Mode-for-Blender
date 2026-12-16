@@ -43,7 +43,7 @@ fails = []
 def op(_n, **kw):
     name = _n
     try:
-        r = json.loads(http("POST", "/api/op", dict(kw, op=name)))
+        r = json.loads(http("POST", "/api/cmd", dict(kw, op=name)))
         ok = r.get("ok")
         print(("OK  " if ok else "ERR ") + name, "->", str(r.get("message"))[:110])
         if not ok: fails.append((name, r.get("message")))

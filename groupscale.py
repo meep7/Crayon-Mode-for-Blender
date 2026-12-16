@@ -11,6 +11,7 @@ import bpy
 
 from . import core
 from .core import GS_PREFIX, CACHE, OPS, body, rig
+from .core import set_mode
 
 AXES = ("u", "x", "y", "z")
 PIVOTS = ("centre", "bone", "base", "top")
@@ -56,8 +57,7 @@ def op_gs_add(p):
     ob = body()
     if ob is None:
         raise RuntimeError("no mesh object")
-    if ob.mode != "OBJECT":
-        bpy.ops.object.mode_set(mode="OBJECT")
+    set_mode(ob, "OBJECT")
     mode = p.get("pivot", "centre")
     if mode not in PIVOTS:
         mode = "centre"

@@ -22,6 +22,7 @@ from mathutils.bvhtree import BVHTree
 
 from . import core
 from .core import EXTRA_OVERLAYS, OVERLAY, need_body
+from .core import set_mode
 
 FLOOR = 0.10            # simplify down to 10% of the part's faces
 CHECKPOINTS = 32        # similarity measured this many times on the way down
@@ -448,8 +449,7 @@ def op_analyse(p):
 def analyse_steps(p):
     yield None, "reading the part..."
     ob = need_body()
-    if ob.mode != "OBJECT":
-        bpy.ops.object.mode_set(mode="OBJECT")
+    set_mode(ob, "OBJECT")
     me = ob.data
     if me.shape_keys is not None:
         raise RuntimeError("this mesh has shape keys (sliders, fat / muscle): apply or remove them first (Body shape > Apply to mesh), "

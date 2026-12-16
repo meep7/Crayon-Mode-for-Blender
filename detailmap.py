@@ -293,9 +293,9 @@ def op_paint(_p=None):
     ob = need_body()
     vg = ob.vertex_groups.get(PAINT) or ob.vertex_groups.new(name=PAINT)
     ob.vertex_groups.active_index = vg.index
-    bpy.context.view_layer.objects.active = ob
+    bpy.context.view_layer.objects.active = ob         # on purpose: you paint this mesh next
     try:
-        bpy.ops.object.mode_set(mode="WEIGHT_PAINT")
+        core.set_mode(ob, "WEIGHT_PAINT")
     except Exception as ex:
         return "touch-up group %s is ready; switch to Weight Paint in Blender (%s)" % (PAINT, ex)
     return "Weight Paint on %s: 0.5 changes nothing, 1 adds detail, 0 takes it away. Press Show map to see the result" % PAINT
