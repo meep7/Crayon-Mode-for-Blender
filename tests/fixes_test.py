@@ -147,5 +147,7 @@ bmin = re.search(r'^blender_version_min = "([0-9.]+)"', man, re.M).group(1)
 check(".".join(map(str, cm.bl_info["version"])) == mver, "bl_info version %s matches the manifest %s" % (cm.bl_info["version"], mver))
 check(".".join(map(str, cm.bl_info["blender"])) == bmin, "bl_info minimum Blender matches the manifest (%s)" % bmin)
 check(core.VERSION.startswith("crayon_v%s_%s" % tuple(mver.split(".")[:2])), "the page link version %s matches %s" % (core.VERSION, mver))
+readme = open(os.path.join(REPO, "README.txt")).readline()
+check(("version %s" % ".".join(mver.split(".")[:2])) in readme, "the README's title says version %s" % ".".join(mver.split(".")[:2]))
 
 print("FAILS %d" % len(fails))

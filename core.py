@@ -126,15 +126,16 @@ def body():
     if not LOADED["on"] or not TARGET["name"]:
         return None
     ob = bpy.data.objects.get(TARGET["name"])
-    if ob is None and TARGET.get("ptr"):
-        ob = next((o for o in bpy.data.objects if o.as_pointer() == TARGET["ptr"] and o.type == "MESH"), None)
+    if ob is None and TARGET.get("uid"):
+        # session_uid is never reused within a session (memory addresses are: a new object can land on a deleted one's)
+        ob = next((o for o in bpy.data.objects if o.session_uid == TARGET["uid"] and o.type == "MESH"), None)
         if ob is not None:
             TARGET["name"] = ob.name                      # renamed in Blender: follow it
     if ob is None or ob.type != "MESH":
         TARGET["lost"] = True
         return None
     TARGET["lost"] = False
-    TARGET["ptr"] = ob.as_pointer()
+    TARGET["uid"] = ob.session_uid
     return ob
 
 
@@ -195,7 +196,7 @@ def group(name):
 
 
 IDLE_AFTER = 10.0                # seconds without a page asking for the state before the pump idles
-IDLE_WAKE = 1.0                  # how often an idle pump still wakes (commands queued from the page wake it fully)
+IDLE_WAKE = 0.25                 # how often an idle pump still wakes: a command queued while idle waits at most this long
 
 _WT = {"key": None, "W": None, "M": None, "dirty": True, "ver": 0}
 
@@ -278,11 +279,20 @@ def on_depsgraph(scene, depsgraph=None):
         names.update((r.name, r.data.name))
     try:
         dg = depsgraph or bpy.context.evaluated_depsgraph_get()
+        mesh_hit = False
         for u in dg.updates:
             if getattr(u.id, "name", None) in names or getattr(getattr(u.id, "original", None), "name", None) in names:
                 EVENTS["n"] += 1
-                if isinstance(u.id, bpy.types.Mesh):
-                    _WT["dirty"] = True
+                mesh_hit |= isinstance(u.id, bpy.types.Mesh)
+        # A weight edit and a shape key value change (a body slider) both tag the mesh, and with shape keys present Blender
+        # tags the Key on any edit. So compare the key values with the last ones seen: if they moved, this was a slider and
+        # the weights are untouched; if they didn't, it may be a weight edit, so re-read.
+        if mesh_hit:
+            keys = ob.data.shape_keys
+            kv = tuple(round(kb.value, 6) for kb in keys.key_blocks) if keys is not None else None
+            if kv is None or kv == _WT.get("kv"):
+                _WT["dirty"] = True
+            _WT["kv"] = kv
     except Exception:
         EVENTS["n"] += 1
         _WT["dirty"] = True
@@ -309,7 +319,7 @@ def load(name=None):
             ob = act                                    # the mesh you selected wins over the Deosin
     if ob is None or ob.type != "MESH":
         raise RuntimeError("select a mesh object in Blender, then press Load")
-    TARGET.update(name=ob.name, ptr=ob.as_pointer(), lost=False)
+    TARGET.update(name=ob.name, uid=ob.session_uid, lost=False)
     LOADED["on"] = True
     CACHE.forget()
     CACHE.pending_read = "show"                         # the next pump shows a loading bar, the one after reads the mesh

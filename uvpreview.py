@@ -8,6 +8,8 @@ import colorsys
 
 import bmesh
 import bpy
+import zlib
+
 import numpy as np
 
 from . import core
@@ -113,16 +115,16 @@ def _unwrap_copy(ob):
         bpy.context.view_layer.objects.active = tmp
         if not me.uv_layers:
             me.uv_layers.new(name="UVMap")
+        core.set_mode(tmp, "EDIT")
         with bpy.context.temp_override(**core.ui_ctx(), object=tmp, active_object=tmp, edit_object=tmp, selected_objects=[tmp]):
-            bpy.ops.object.mode_set(mode="EDIT")
             bpy.ops.mesh.select_all(action="SELECT")
             bpy.ops.uv.smart_project(angle_limit=np.radians(66.0), island_margin=0.02)
-            bpy.ops.object.mode_set(mode="OBJECT")
+        core.set_mode(tmp, "OBJECT")
         data = _read_uvs(me, me.uv_layers.active)
         return data, me
     finally:
-        if bpy.context.object is not None and bpy.context.object.mode != "OBJECT":
-            bpy.ops.object.mode_set(mode="OBJECT")
+        if tmp.mode != "OBJECT":
+            core.set_mode(tmp, "OBJECT")
         bpy.data.objects.remove(tmp)
         for o in prev_sel:
             o.select_set(True)
@@ -132,7 +134,7 @@ def _unwrap_copy(ob):
 def op_preview(p):
     ob = need_body()
     if ob.mode == "EDIT":
-        bpy.ops.object.mode_set(mode="OBJECT")
+        core.set_mode(ob, "OBJECT")
     me = ob.data
     source = p.get("source", "current")
     color = p.get("color", "face")
@@ -176,6 +178,7 @@ def op_preview(p):
     UV.update(on=True, ver=VER[0], color=color, source=source, key=_mesh_key(ob), uv=uv.astype(np.float32), starts=starts.astype(np.uint32),
               counts=counts.astype(np.uint32), cols=np.clip(np.asarray(cols) * 255, 0, 255).astype(np.uint8), tri_face=tf.astype(np.uint32),
               islands=int(isl.max()) + 1 if nf else 0, used=used, outside=outside, stretched=bad, faces=nf, name=src_name)
+    BLOB[0] = _build_bytes()                                   # built here, on Blender's thread; the server only reads BLOB[0]
     msg = ("%s: %s faces in %d islands; %.0f%% of the square used; %d corners outside 0-1; %d faces stretched or squashed more than 2x"
            % (src_name, format(nf, ","), UV["islands"], used * 100, outside, bad))
     core.log("UV preview: " + msg, "info")
@@ -183,14 +186,31 @@ def op_preview(p):
 
 
 def op_off(_p=None):
+    BLOB[0] = EMPTY
     UV.clear()
     UV["on"] = False
     return "UV preview off"
 
 
 def _mesh_key(ob):
+    """what the preview was made from: the mesh, its counts, the active UV map's name and an exact fingerprint of its
+    coordinates (so moving or re-unwrapping UVs marks the preview out of date). The counts are checked every time; the
+    fingerprint is recomputed only when Blender reports a change or the counts move."""
     me = ob.data
-    return (ob.name, me.name, len(me.vertices), len(me.polygons), len(me.loops))
+    lay = me.uv_layers.active
+    cheap = (ob.name, me.name, len(me.vertices), len(me.polygons), len(me.loops), lay.name if lay else "")
+    tag = (cheap, core.EVENTS["n"])
+    if KEY_CACHE[0] != tag:
+        fp = 0
+        if lay is not None and len(me.loops):
+            a = np.empty(len(me.loops) * 2, dtype=np.float32)
+            lay.data.foreach_get("uv", a)
+            fp = zlib.crc32(a.tobytes())
+        KEY_CACHE[0], KEY_CACHE[1] = tag, fp
+    return cheap + (KEY_CACHE[1],)
+
+
+KEY_CACHE = [None, None]
 
 
 def _state():
@@ -202,11 +222,20 @@ def _state():
     return out
 
 
+EMPTY = np.zeros(4, dtype=np.uint32).tobytes()
+BLOB = [EMPTY]
+
+
 def uv_bytes():
+    """the UV data for the page (called on a server thread): the bytes published by the last preview, never half-built"""
+    return BLOB[0]
+
+
+def _build_bytes():
     """the full UV data for the page, binary (fetched once per version): uint32 header [ver, faces, loops, triangles], then
     uv float32 (loops x 2), starts uint32, counts uint32, tri_face uint32, colours uint8 (faces x 3)"""
     if not UV.get("on"):
-        return np.zeros(4, dtype=np.uint32).tobytes()
+        return EMPTY
     nf, nl, nt = len(UV["starts"]), len(UV["uv"]), len(UV["tri_face"])
     head = np.array([UV["ver"], nf, nl, nt], dtype=np.uint32).tobytes()
     return head + UV["uv"].tobytes() + UV["starts"].tobytes() + UV["counts"].tobytes() + UV["tri_face"].tobytes() + UV["cols"].tobytes()
