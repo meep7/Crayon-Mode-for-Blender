@@ -16,16 +16,9 @@ from urllib.parse import parse_qs, urlparse
 import bpy
 import numpy as np
 
-try:
-    from http.server import ThreadingHTTPServer
-except ImportError:                                  # (Python older than 3.7)
-    from socketserver import ThreadingMixIn
-    from http.server import HTTPServer
+from http.server import ThreadingHTTPServer
 
-    class ThreadingHTTPServer(ThreadingMixIn, HTTPServer):
-        daemon_threads = True
-
-VERSION = "crayon_v3_14"
+VERSION = "crayon_v3_15"                    # major_minor; tests/fixes_test.py checks it matches bl_info and the manifest
 HOST = "127.0.0.1"
 PORT = 8765
 BODY_NAME = "Deosin_Body"
@@ -54,13 +47,16 @@ def gauss(x, w):
 TARGET = {"name": None}         # the mesh the page works on (set from the page; default Deosin_Body, else the active mesh)
 LOG = deque(maxlen=500)         # the page's Terminal: (id, clock time, kind, text); kinds: info, ok, error, slow, file
 LOG_N = [0]
+LOG_LOCK = threading.Lock()     # log() runs on Blender's thread, /api/log reads on a server thread
+MAX_BODY = 1 << 20              # bytes: the largest command the server accepts (commands are small JSON)
 SLOW = 0.3                      # seconds: a step on Blender's main thread longer than this is reported as slow
 
 
 def log(text, kind="info"):
     """a line in the page's Terminal (and Blender's console)"""
-    LOG_N[0] += 1
-    LOG.append((LOG_N[0], time.strftime("%H:%M:%S"), kind, str(text)))
+    with LOG_LOCK:
+        LOG_N[0] += 1
+        LOG.append((LOG_N[0], time.strftime("%H:%M:%S"), kind, str(text)))
     print("Crayon Mode [%s] %s" % (kind, text))
 
 
@@ -125,15 +121,20 @@ BIG = 300000                    # vertices: above this, Load warns that the mirr
 
 
 def body():
-    if not LOADED["on"]:
+    """the loaded mesh, or None. Never another mesh: if the loaded one was deleted, commands stop with "target lost"
+    instead of running on the Deosin or whatever is active. A rename is followed (the same object under a new name)."""
+    if not LOADED["on"] or not TARGET["name"]:
         return None
-    ob = bpy.data.objects.get(TARGET["name"]) if TARGET["name"] else None
+    ob = bpy.data.objects.get(TARGET["name"])
+    if ob is None and TARGET.get("ptr"):
+        ob = next((o for o in bpy.data.objects if o.as_pointer() == TARGET["ptr"] and o.type == "MESH"), None)
+        if ob is not None:
+            TARGET["name"] = ob.name                      # renamed in Blender: follow it
     if ob is None or ob.type != "MESH":
-        ob = bpy.data.objects.get(BODY_NAME)
-    if ob is None:
-        ob = bpy.context.view_layer.objects.active
-    if ob is None or ob.type != "MESH":
+        TARGET["lost"] = True
         return None
+    TARGET["lost"] = False
+    TARGET["ptr"] = ob.as_pointer()
     return ob
 
 
@@ -151,10 +152,31 @@ def rig():
     return r
 
 
+def set_mode(ob, mode):
+    """switch `ob` to an interaction mode ("OBJECT", "EDIT", "WEIGHT_PAINT", ...) safely from Crayon's timer: the operator
+    gets a window context (ui_ctx) and `ob` as the active object, so it works with no window of its own and never acts
+    on whichever object happened to be active. Back to Object mode, the previously active object is restored; into
+    Edit or Weight Paint, `ob` stays active (that is the mesh you work on next). Every module switches modes through this."""
+    if ob.mode == mode:
+        return
+    vl = bpy.context.view_layer
+    prev = vl.objects.active
+    vl.objects.active = ob                             # mode_set acts on the view layer's active object, override or not
+    try:
+        with bpy.context.temp_override(**ui_ctx(), object=ob, active_object=ob, selected_objects=[ob]):
+            bpy.ops.object.mode_set(mode=mode)
+    finally:
+        if mode == "OBJECT" and prev is not None and prev is not ob and prev.name in vl.objects:
+            vl.objects.active = prev                   # back in Object mode: leave Blender's selection as it was
+
+
 def need_body():
     """the mesh the page works on, or a plain error when there is none"""
     ob = body()
     if ob is None:
+        if LOADED["on"] and TARGET.get("lost"):
+            raise RuntimeError("The loaded mesh %s is gone (deleted, or undone past its creation). Nothing was changed: "
+                               "select a mesh in Blender and press Load." % TARGET["name"])
         raise RuntimeError("Pick a mesh first: select a mesh object in Blender, or choose one under Target mesh")
     return ob
 
@@ -287,7 +309,7 @@ def load(name=None):
             ob = act                                    # the mesh you selected wins over the Deosin
     if ob is None or ob.type != "MESH":
         raise RuntimeError("select a mesh object in Blender, then press Load")
-    TARGET["name"] = ob.name
+    TARGET.update(name=ob.name, ptr=ob.as_pointer(), lost=False)
     LOADED["on"] = True
     CACHE.forget()
     CACHE.pending_read = "show"                         # the next pump shows a loading bar, the one after reads the mesh
@@ -723,13 +745,20 @@ NEEDS_NO_MESH = {"page_log", "load", "unload", "reload_tools", "run_tool", "set_
 UNDO_PUSHES = []                                 # (time, label) of the steps pushed, for the tests
 
 
+UNDO_FAIL = [0.0]
+
+
 def push_undo(label):
     UNDO_PUSHES.append((time.time(), label))
     del UNDO_PUSHES[:-50]
     try:
         bpy.ops.ed.undo_push(message="Crayon: " + label)
-    except Exception:
-        pass
+    except Exception as ex:
+        # Ctrl+Z will not stop at this step: say so (once a minute at most) instead of losing it silently
+        now = time.time()
+        if now - UNDO_FAIL[0] > 60.0:
+            UNDO_FAIL[0] = now
+            log("could not add an undo step for %s (%s): Ctrl+Z may undo more than this step" % (label, ex), "error")
 
 
 class Link:
@@ -1014,7 +1043,9 @@ class Link:
                     return self._send(200, uvpreview.uv_bytes(), "application/octet-stream")
                 if path == "/api/log":
                     since = int((parse_qs(urlparse(self.path).query).get("since") or ["0"])[0] or 0)
-                    lines = [list(x) for x in list(LOG) if x[0] > since]
+                    with LOG_LOCK:
+                        snap = list(LOG)
+                    lines = [list(x) for x in snap if x[0] > since]
                     return self._send(200, json.dumps({"lines": lines, "last": LOG_N[0]}).encode("utf-8"))
                 if path == "/api/mesh":
                     q = parse_qs(urlparse(self.path).query)
@@ -1041,8 +1072,12 @@ class Link:
             def do_POST(self):
                 if not self._ok_origin() or not self._auth():
                     return self._send(403, b'{"error":"forbidden"}')
+                if urlparse(self.path).path != "/api/cmd":
+                    return self._send(404, b'{"error":"not found"}')
                 try:
                     ln = int(self.headers.get("Content-Length") or 0)
+                    if ln < 0 or ln > MAX_BODY:
+                        return self._send(413, b'{"error":"command too large"}')
                     msg = json.loads(self.rfile.read(ln).decode("utf-8") or "{}")
                     op = OPS.get(msg.get("op"))
                     if op is None:

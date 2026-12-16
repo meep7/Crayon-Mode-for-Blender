@@ -3,6 +3,7 @@ import numpy as np
 import bpy
 
 from .core import PREFIX, OWN_PREFIXES, CACHE, OPS, SLIDER_LABELS, body, need_body, rig, ss, gauss, weight_table
+from .core import set_mode
 from . import rigmap
 
 
@@ -176,8 +177,7 @@ SLIDER_LABELS.update({PREFIX + k: lab for (k, lab, _f) in SLIDERS})
 
 def op_create_sliders(_p=None):
     ob = need_body()
-    if ob.mode != "OBJECT":
-        bpy.ops.object.mode_set(mode="OBJECT")
+    set_mode(ob, "OBJECT")
     me = ob.data
     R = Region(ob, rig())                       # checks the rig first: nothing is changed if this body can't have sliders
     offs = [(key, R.frame.offsets_back(fn(R))) for key, _label, fn in SLIDERS]
@@ -226,8 +226,7 @@ def op_bake(_p=None):
     ob = body()
     if ob is None or ob.data.shape_keys is None:
         raise RuntimeError("there are no sliders to apply")
-    if ob.mode != "OBJECT":
-        bpy.ops.object.mode_set(mode="OBJECT")
+    set_mode(ob, "OBJECT")
     me = ob.data
     kbs = me.shape_keys.key_blocks
     others = [k.name for k in kbs[1:] if not k.name.startswith(OWN_PREFIXES)]

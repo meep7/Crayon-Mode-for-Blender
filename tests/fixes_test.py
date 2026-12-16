@@ -105,4 +105,47 @@ core.EVENTS["n"] += 1
 core.CACHE.update()
 check(core.CACHE.sig == sig0, "putting them back gives the original fingerprint")
 
+# ---------------------------------------------------------------- 4. the target never switches silently
+other = bpy.data.objects.new("Other_Mesh", bpy.data.meshes.new("Other_Mesh"))
+bpy.context.scene.collection.objects.link(other)
+bpy.context.view_layer.objects.active = other
+check(core.body() is ob, "with another mesh active, commands still act on the loaded one")
+ob.name = "Deosin_Renamed"
+check(core.body() is ob and core.TARGET["name"] == "Deosin_Renamed", "a rename in Blender is followed")
+tmp = bpy.data.objects.new("Tmp_Target", bpy.data.meshes.new("Tmp_Target"))
+bpy.context.scene.collection.objects.link(tmp)
+core.load("Tmp_Target")
+bpy.data.objects.remove(tmp)
+check(core.body() is None, "a deleted target gives no mesh, not the Deosin or the active mesh")
+try:
+    core.need_body()
+    check(False, "a command on a deleted target is refused")
+except RuntimeError as ex:
+    check("gone" in str(ex) and "Nothing was changed" in str(ex), "a command on a deleted target is refused with a clear message")
+ob.name = "Deosin_Body"
+core.load("Deosin_Body")
+
+# ---------------------------------------------------------------- 5. modes switch on the loaded mesh, whatever is active
+rig = core.rig()
+bpy.context.view_layer.objects.active = rig
+core.set_mode(ob, "EDIT")
+check(ob.mode == "EDIT" and rig.mode == "OBJECT", "set_mode switches the loaded mesh, not the active rig")
+core.set_mode(ob, "OBJECT")
+check(ob.mode == "OBJECT" and rig.mode == "OBJECT", "back to Object mode, and the rig was never switched")
+ob.select_set(True)
+bpy.context.view_layer.objects.active = ob
+bpy.ops.object.mode_set(mode="EDIT")                # the user left the mesh in Edit mode, then clicked the rig
+bpy.context.view_layer.objects.active = rig
+core.set_mode(ob, "OBJECT")
+check(ob.mode == "OBJECT" and bpy.context.view_layer.objects.active is rig, "leaving Edit mode from the timer keeps the rig the user clicked active")
+
+# ---------------------------------------------------------------- 6. one version everywhere
+import crayon_mode as cm, re  # noqa: E401,E402
+man = open(os.path.join(REPO, "blender_manifest.toml")).read()
+mver = re.search(r'^version = "([0-9.]+)"', man, re.M).group(1)
+bmin = re.search(r'^blender_version_min = "([0-9.]+)"', man, re.M).group(1)
+check(".".join(map(str, cm.bl_info["version"])) == mver, "bl_info version %s matches the manifest %s" % (cm.bl_info["version"], mver))
+check(".".join(map(str, cm.bl_info["blender"])) == bmin, "bl_info minimum Blender matches the manifest (%s)" % bmin)
+check(core.VERSION.startswith("crayon_v%s_%s" % tuple(mver.split(".")[:2])), "the page link version %s matches %s" % (core.VERSION, mver))
+
 print("FAILS %d" % len(fails))

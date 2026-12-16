@@ -15,6 +15,7 @@ from mathutils import kdtree
 
 from . import core, symmetry
 from .core import OPS, EXTRA_STATE, OVERLAY, need_body
+from .core import set_mode
 
 STATE = {"text": "", "pct": None}
 
@@ -61,9 +62,7 @@ def pairs(P, ax, tol):
 def _no_keys(ob):
     if ob.data.shape_keys is not None:
         raise RuntimeError("this mesh has shape keys: apply or remove them first (Body shape > Apply to mesh), repair, then rebuild the sliders")
-    if ob.mode != "OBJECT":
-        import bpy
-        bpy.ops.object.mode_set(mode="OBJECT")
+    set_mode(ob, "OBJECT")
 
 
 def _part_of(ob, idx):

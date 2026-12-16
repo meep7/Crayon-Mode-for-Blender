@@ -31,6 +31,7 @@ import numpy as np
 from mathutils import kdtree
 
 from .core import OPS, EXTRA_STATE, TICKERS, CACHE, TX_PREFIX, OWN_PREFIXES, PATTERN_HOOK, TOOLS_RELOAD_HOOKS, body
+from .core import set_mode
 from . import weights
 
 PROP = "crayon_textures"         # object property: JSON {"base": mesh name, "sig": [...], "dirty": "", "layers": [...]}
@@ -1320,7 +1321,7 @@ def pick(ob, p):
     _store(ob, d)
     if was_edit and p.get("back_to_edit", True):
         try:
-            bpy.ops.object.mode_set(mode="EDIT")
+            set_mode(ob, "EDIT")
         except Exception:
             pass
     what = {"set": "changed", "remove": "removed", "restore": "restored", "clear": "reset all"}[action]
@@ -1341,7 +1342,7 @@ def pick_start(ob, p):
         coll.foreach_set("select", np.zeros(len(coll), dtype=bool))
     me.update()
     try:
-        bpy.ops.object.mode_set(mode="EDIT")
+        set_mode(ob, "EDIT")
         bpy.ops.mesh.select_mode(type="VERT")
     except Exception:
         pass

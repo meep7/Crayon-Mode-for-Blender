@@ -7,6 +7,7 @@ import numpy as np
 import bpy
 
 from .core import OVERLAY, HEAT_SUM_HOOK, HEAT_BUILD_HOOK, EXTRA_OVERLAYS, EXTRA_STATE, OPS, CACHE, body, need_body, rig, weight_table, weights_version, weights_changed
+from .core import set_mode
 
 NOT_BONES = ("fat_", "muscle_", "bone_")       # body-composition groups: painted areas, not skin weights
 
@@ -140,8 +141,7 @@ EXTRA_STATE["weights"] = lambda: dict(STATS)
 
 
 def _need_object_mode(ob):
-    if ob.mode != "OBJECT":
-        bpy.ops.object.mode_set(mode="OBJECT")
+    set_mode(ob, "OBJECT")
 
 
 def _undo(msg):

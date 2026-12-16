@@ -236,6 +236,9 @@ Extras: <kbd>Left drag</kbd> also orbits, <kbd>Right drag</kbd> pans (nothing is
 <kbd>2</kbd> <kbd>4</kbd> <kbd>6</kbd> <kbd>8</kbd> orbit in steps, <kbd>Ctrl</kbd>+those pan, <kbd>+</kbd> <kbd>-</kbd> zoom<br>
 <kbd>5</kbd> perspective / orthographic &nbsp; <kbd>Home</kbd> or <kbd>.</kbd> frame the model &nbsp; <kbd>Z</kbd> wireframe &nbsp; <kbd>C</kbd> crayon shading<br>
 Blender's Right view (3) shows the Deosin's face because it looks along +X.`;
+// Text from Blender (names of groups, objects, tools) is never trusted as HTML: put it through esc() before innerHTML,
+// or set it with textContent. A .blend could carry a group named like a script tag.
+function esc(t){return String(t).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 $('help').innerHTML=HELP;$('bHelp').onclick=()=>{const e=$('help');e.style.display=e.style.display==='none'?'block':'none'};
 let drag=null;
 cv.onmousedown=e=>{e.preventDefault();document.activeElement&&document.activeElement.blur&&document.activeElement.blur();
@@ -802,7 +805,7 @@ function renderSR(r){const box=$('srChart');if(!box)return;
   if(r.bend!=null){const b=rows[r.bend];svg+='<circle cx="'+X(b[0])+'" cy="'+Y(b[1])+'" r="4" fill="#ffd43b"><title>best trade</title></circle>'}
   const pk=rows[r.picked||0];svg+='<circle cx="'+X(pk[0])+'" cy="'+Y(pk[1])+'" r="5" fill="none" stroke="#ff6b6b" stroke-width="2"/>';
   svg+='<text x="'+L+'" y="'+(Hh-5)+'" fill="#7d8597" font-size="9">'+f0.toLocaleString()+' faces</text><text x="'+(W-6)+'" y="'+(Hh-5)+'" fill="#7d8597" font-size="9" text-anchor="end">'+fmin.toLocaleString()+'</text></svg>';
-  box.innerHTML=svg+'<div class="hint">'+(r.region||'')+': yellow = best trade, red ring = your preview'+(r.detail?', dashed = plain similarity (blue is weighted by the detail map)':'')+'. Click the curve to preview that point.</div>';
+  box.innerHTML=svg+'<div class="hint">'+esc(r.region||'')+': yellow = best trade, red ring = your preview'+(r.detail?', dashed = plain similarity (blue is weighted by the detail map)':'')+'. Click the curve to preview that point.</div>';
   box.querySelector('svg').onclick=e=>{const bb=e.currentTarget.getBoundingClientRect();const fx=(e.clientX-bb.left)/bb.width*W;
     let best=0,bd=1e9;rows.forEach((x,i)=>{const dd=Math.abs(X(x[0])-fx);if(dd<bd){bd=dd;best=i}});api('sr_pick',{faces:rows[best][0]})}}
 // ---------------- progress of long commands (Shape Reduce, symmetry, loading a mesh, ...)

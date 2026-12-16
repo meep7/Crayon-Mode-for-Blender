@@ -16,6 +16,7 @@ import numpy as np
 import bpy
 
 from .core import OPS, EXTRA_STATE, CM_PREFIX, TARGET, STARTER_HOOK, WRITE_GROUP_HOOK, body, need_body, rig, weights_changed, weight_table
+from .core import set_mode
 from .weights import weight_matrix, edges_of, neighbor_avg
 
 RELIEF_KEY = CM_PREFIX + "bones"
@@ -228,8 +229,7 @@ def group_delta(ob, gname, w, P, N, spec):
 
 def op_build(p=None):
     ob = need_body()
-    if ob.mode != "OBJECT":
-        bpy.ops.object.mode_set(mode="OBJECT")
+    set_mode(ob, "OBJECT")
     W = weight_matrix(ob)
     all_names = group_names(ob, FAMILIES)
     names = [g for g in all_names if (W[:, ob.vertex_groups[g].index] > 1e-4).any()]      # unpainted groups make no keys
@@ -403,8 +403,7 @@ def relief_spec(spec, g):
 
 def op_relief_build(_p=None):
     ob = need_body()
-    if ob.mode != "OBJECT":
-        bpy.ops.object.mode_set(mode="OBJECT")
+    set_mode(ob, "OBJECT")
     names = group_names(ob, ("bone_",))
     if not names:
         raise RuntimeError("no bone_* vertex groups yet (ribs, cheekbone, collarbone...). Press 'Make template groups' or paint some.")
@@ -518,8 +517,7 @@ WRITE_GROUP_HOOK[0] = write_group
 
 def op_starter(p):
     ob = need_body()
-    if ob.mode != "OBJECT":
-        bpy.ops.object.mode_set(mode="OBJECT")
+    set_mode(ob, "OBJECT")
     name = p["name"]
     if name not in STARTERS:
         raise RuntimeError("unknown starter " + str(name))
