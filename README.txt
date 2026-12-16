@@ -1,4 +1,4 @@
-CRAYON MODE (FOR BLENDER)  -  version 3.11
+CRAYON MODE (FOR BLENDER)  -  version 3.12
 A browser page that mirrors Blender live and lets you shape your model with sliders and your own tools. Blender 2.82 or newer.
 
 INSTALL (once)
@@ -51,6 +51,15 @@ BODY COMPOSITION (v3.2) - works on any model
 5. "Apply to mesh" bakes the result (only works if no other shape keys exist).
 Notes: tested in Blender 5.3 headless only, not in 2.82. Extreme settings can still fold a few
 triangles (arm/torso, mouth). Relief amplitudes are first guesses; edit them per group in the table.
+
+NEW IN 3.12: Tidy and UV preview
+ * Tidy (tool card): Check counts quads, triangles, n-gons, poles (3 or 5+ edges in quad areas), thin faces and spacing
+   unevenness, shown on the "tidy" overlay. Relax evens the spacing: points slide along the surface and stay on it; borders,
+   creases, seams and the middle line hold; the detail map makes high-detail areas move less; left and right stay matched.
+   Join triangles into quads (respects seams, sharp edges, UVs). Undo tidy puts the mesh back as it was at Check.
+ * UV preview panel: the UV map drawn flat with a placeholder colour per face, per island, or by stretch (blue = squashed in the
+   map, green = even, red = stretched), and the same colours on the mirror. Scroll to zoom, drag to move, double-click to reset.
+   Unwrap preview shows what Smart UV Project would make, on a copy (your mesh is not changed).
 
 NEW IN 3.11: Suggested detail points
  * Detail map > Suggest points: Crayon scores every point of the mesh from Curvature (sharp bends: nose, lips, fingers, toes),

@@ -24,7 +24,7 @@ except ImportError:                                  # (Python older than 3.7)
     class ThreadingHTTPServer(ThreadingMixIn, HTTPServer):
         daemon_threads = True
 
-VERSION = "crayon_v3_11"
+VERSION = "crayon_v3_12"
 HOST = "127.0.0.1"
 PORT = 8765
 BODY_NAME = "Deosin_Body"
@@ -932,6 +932,9 @@ class Link:
                     if PROGRESS["on"]:
                         PROGRESS["cancel"] = True
                     return self._send(200, json.dumps({"ok": True, "message": "cancelling" if PROGRESS["on"] else "nothing to cancel"}).encode("utf-8"))
+                if path == "/api/uv":                           # the UV preview's full data (large: fetched when its version changes)
+                    from . import uvpreview
+                    return self._send(200, uvpreview.uv_json().encode("utf-8"))
                 if path == "/api/log":
                     since = int((parse_qs(urlparse(self.path).query).get("since") or ["0"])[0] or 0)
                     lines = [list(x) for x in list(LOG) if x[0] > since]
