@@ -18,4 +18,4 @@ network = "Serves the Crayon Mode page on this computer only (127.0.0.1)"
 files = "Loads your own tools from your tools folder"
 
 [build]
-paths_exclude_pattern = ["__pycache__/", "/.git/", "/.github/", "/dist/", "/tests/", "*.zip", "*.pyc"]
+paths_exclude_pattern = ["__pycache__/", "/.git/", "/.github/", "/dist/", "/tests/", "/docs/", "*.zip", "*.pyc"]
