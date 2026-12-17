@@ -1,4 +1,4 @@
-CRAYON MODE (FOR BLENDER)  -  version 3.17
+CRAYON MODE (FOR BLENDER)  -  version 3.18
 A browser page that mirrors Blender live and lets you shape your model with sliders and your own tools. Blender 4.2 or newer (tested on 5.3).
 
 INSTALL (once)
@@ -50,6 +50,26 @@ BODY COMPOSITION (v3.2) - works on any model
 5. "Apply to mesh" bakes the result (only works if no other shape keys exist).
 Notes: tested in Blender 5.3 (headless and the page in a browser). Extreme settings can still fold a few
 triangles (arm/torso, mouth). Relief amplitudes are first guesses; edit them per group in the table.
+
+NEW IN 3.18: Weight copy
+ * Weight copy (tool card) copies the skin weights of the loaded body onto another mesh in the scene: armour, clothes,
+   hair or a second character. Pick the Target, then Preview, Apply or Cancel.
+   1. Matching: each point of the target takes the weights of the closest point on the body's surface, if it is near
+      (Match distance, 5% of the body's height by default) and faces the same way (Match angle, 30 degrees by default).
+   2. Inpainting: the points that found no match (armpits, between the legs, a cape away from the body) get weights from a
+      smooth solve over the target, with the matched points held as they are. A loose part with no match at all (a cape
+      that doesn't touch the body) is started from its points nearest the body.
+   3. Smoothing passes over the inpainted points only (2 by default), then every point is normalized to 1 and limited to
+      the Bones per point (4 by default, what Godot uses).
+ * Preview shows the target's points on the mirror, green = matched and orange = inpainted, and colours the body red where
+   the matched points took their weights from. Nothing is written until Apply.
+ * Apply writes one vertex group per deforming bone of the body's rig (replacing those groups' values; other groups are
+   kept) and adds an Armature modifier for the rig if the target has none. One undo step; Cancel (also while it runs) and
+   Ctrl+Z leave the target as it was. The message says how many points were matched and inpainted, and the time.
+ * It refuses a target with shape keys (apply or remove them first) and the body itself.
+ * The method is "Robust Skin Weights Transfer via Weight Inpainting" (Abdrashitov et al., SIGGRAPH Asia 2023), following
+   its MIT-licensed reference code (the notice is in weightcopy.py). The solve uses NumPy only, since Blender's Python has
+   no SciPy.
 
 NEW IN 3.17
  - Shape Reduce: "Whole mesh" is now a Part (and the default), so you can reduce the whole body without selecting it.
