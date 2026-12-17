@@ -38,6 +38,10 @@ S = {}                  # the current analysis (see op_analyse); empty when ther
 def _region_faces(ob, region):
     me = ob.data
     n = len(me.polygons)
+    if region == "Whole mesh":
+        if not n:
+            raise RuntimeError("this mesh has no faces")
+        return np.arange(n)
     if region == "Selected faces":
         sel = np.zeros(n, dtype=bool)
         me.polygons.foreach_get("select", sel)
@@ -456,7 +460,7 @@ def analyse_steps(p):
                            "reduce, then rebuild the sliders")
     if S:
         op_cancel()
-    region = p.get("region") or "Selected faces"
+    region = p.get("region") or "Whole mesh"
     faces = _region_faces(ob, region)
     bm, tag = _triangulated(me, faces)
     co = np.array([v.co[:] for v in bm.verts], dtype=np.float64)
@@ -670,7 +674,7 @@ EXTRA_OVERLAYS["shape_reduce"] = {"build": _heat, "label": lambda: "shape reduce
 
 # ------------------------------------------------------------------ in the page: a tool card
 def _regions():
-    names = ["Selected faces"]
+    names = ["Whole mesh", "Selected faces"]
     try:
         ob = core.body()
     except AttributeError:          # while Blender enables the add-on, bpy.data is off limits ('_RestrictData'): groups come later
@@ -699,8 +703,8 @@ def _card_analyse(p):
 
 
 def _card():
-    return [   # (the part list starts with only "Selected faces"; _refresh_card adds the mesh's groups once Blender is running)
-        {"name": "region", "type": "choice", "label": "Part", "options": ["Selected faces"], "default": "Selected faces"},
+    return [   # (the part list starts with Whole mesh and Selected faces; _refresh_card adds the mesh's groups once Blender is running)
+        {"name": "region", "type": "choice", "label": "Part", "options": ["Whole mesh", "Selected faces"], "default": "Whole mesh"},
         {"name": "symmetric", "type": "bool", "label": "Keep left and right matched", "default": True},
         {"name": "use_detail", "type": "bool", "label": "Use detail map", "default": True},
         {"name": "detail_strength", "type": "float", "label": "How much the map counts", "min": 0.0, "max": 1.0, "step": 0.05, "default": 1.0},

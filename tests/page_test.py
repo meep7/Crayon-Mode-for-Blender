@@ -76,7 +76,7 @@ if not BIG:
         poly.select = True
 out["plan"] = [("look", 2.0), ("click", 0.5, "#loadBtn"), ("look", 12.0), ("look", 4.0)] if BIG else [
                ("look", 2.0), ("click", 0.5, "#loadBtn"), ("look", 2.0),
-               ("js", 0.2, RUN), ("sample", 0.0, 5.0), ("shot", 0.0, "#prog", "progress.png"), ("sample", 0.0, 30.0), ("look", 1.0),
+               ("js", 0.2, RUN), ("sample", 0.0, 5.0), ("shot", 0.0, "#prog", "progress.png"), ("shot", 0.0, "#tools", "tool_icons.png"), ("shot", 0.0, "#side", "panel_icons.png"), ("sample", 0.0, 30.0), ("look", 1.0),
                ("shot", 0.5, "#srChart", "chart.png"), ("srclick", 0.2), ("look", 2.0), ("shot", 0.5, "#srChart", "chart_picked.png"),
                ("js", 0.2, RUN), ("sample", 0.0, 2.0), ("click", 0.1, "#progCancel"), ("sample", 0.0, 2.0),("look", 2.0), ("click", 0.5, "#loadBtn"), ("look", 3.0), ("js", 0.2, "api('set',{name:'nope',value:1})"), ("look", 1.5),
                ("click", 0.3, "#dmPlace"), ("canvas", 0.5), ("look", 2.5),

@@ -8,7 +8,10 @@ body{margin:0;font:13px system-ui,sans-serif;background:#1b1d22;color:#d8dbe2;di
 canvas{width:100%;height:100%;display:block;cursor:grab}
 canvas:active{cursor:grabbing}
 #side{width:340px;overflow-y:auto;background:#23262d;border-left:1px solid #343842;padding:12px}
-h3{margin:14px 0 6px;font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:#8d94a5}
+.ico{display:inline-flex;width:30px;height:30px;margin-right:9px;vertical-align:middle;flex:none}
+.ico svg{width:30px;height:30px;display:block}
+.tool>b{display:flex;align-items:center}
+h3{display:flex;align-items:center;margin:16px 0 8px;font-size:12px;letter-spacing:.06em;text-transform:uppercase;color:#8d94a5}
 .row{display:flex;align-items:center;gap:8px;margin:5px 0}
 .row label{flex:0 0 120px;color:#c4c8d2}
 .row input[type=range]{flex:1}
@@ -58,17 +61,17 @@ table.meas td.d{color:#8d94a5;text-align:right;width:56px}
 <div id="side">
 <div><span id="dot"></span><span id="stat">connecting...</span> <button id="loadBtn" title="Read the mesh selected in Blender (or the Deosin)" onclick="api('load',{})">Load</button> <button id="unloadBtn" onclick="api('unload',{})">Unload</button></div>
 <div id="prog" style="display:none"><div id="progHead"><b id="progLabel"></b> <span id="progPct"></span> <span id="progTime" class="hint"></span> <button id="progCancel" title="Stop it (Esc); what didn't run changes nothing">Cancel</button></div><div class="pbar"><div id="progFill"></div></div><div id="progText" class="hint"></div></div>
-<h3>Body shape</h3>
+<h3 data-i="body">Body shape</h3>
 <div class="hint">Sliders sit on top of your current mesh (shape keys named dz_*). 0 = your mesh as it is. They work on any humanoid rig whose bones Crayon Mode can match to body parts (Deosin, Mixamo, Rigify, Blender metarig, Unreal, Unity/VRM names); set any it misses under Rig bones.</div>
 <div class="btns"><button class="primary" id="bCreate">Create sliders from current mesh</button><button id="bReset">Reset</button><button id="bBake">Apply to mesh</button></div>
 <div id="sliders"></div>
 <details id="rigBox"><summary>Rig bones: <span id="rigInfo">no rig</span></summary><div class="hint">Which bone of your rig is each body part. Used by the body sliders, the Deosin starter and the test poses. Your choices are saved in the rig.</div><div id="rigList"></div></details>
-<h3>Group scale</h3>
+<h3 data-i="gscale">Group scale</h3>
 <div class="hint">Scale any vertex group (uses its weights as the falloff). 1.00 = unchanged.</div>
 <div class="row"><select id="gsSel" style="flex:1"></select><select id="gsPiv"><option value="centre">pivot: centre</option><option value="bone">pivot: bone head</option><option value="base">pivot: bottom</option><option value="top">pivot: top</option></select></div>
 <div class="btns"><button class="primary" id="bGsAdd">Add group</button><button id="bGsAll">Add all groups</button><button id="bGsReset">Reset scales</button></div>
 <div id="gsList"></div>
-<h3>Body composition (fat / muscle / bones)</h3>
+<h3 data-i="comp">Body composition (fat / muscle / bones)</h3>
 <div class="hint">Driven by vertex groups: <b>fat_*</b>, <b>muscle_*</b> and <b>bone_*</b>. Works on any model: paint the groups in Blender, or use a starter profile for a known model.</div>
 <div class="row"><label style="flex:0 0 52px">Target</label><select id="tgtSel" style="flex:1"></select></div>
 <div class="row"><select id="stSel" style="flex:1"></select><button id="bStarter" class="primary">Make starter groups</button></div>
@@ -78,7 +81,7 @@ table.meas td.d{color:#8d94a5;text-align:right;width:56px}
 <div class="btns"><button id="bRelBuild">Rebuild bones relief</button><button id="bRelEdit">Sculpt relief</button><button id="bCmReset">Reset</button><button id="bCmRemove">Remove keys</button></div>
 <details><summary>Fat and muscle regions</summary><div id="cmRegions"></div></details>
 <details><summary>Bone groups (what shows when lean)</summary><div id="cmBones"></div></details>
-<h3>Presets and variants</h3>
+<h3 data-i="presets">Presets and variants</h3>
 <div class="hint">Save the whole look (body sliders, group scales, body composition) under a name, kept on the mesh in the .blend. Morph between two looks, or roll random variants between them for crowds and enemy types.</div>
 <div class="row"><input id="prName" class="txt" type="text" placeholder="name for this look"><button id="bPrSave" class="primary">Save look</button></div>
 <div class="row"><select id="prSel" style="flex:1"></select><button id="bPrLoad">Load</button><button id="bPrDel">Delete</button></div>
@@ -87,12 +90,12 @@ table.meas td.d{color:#8d94a5;text-align:right;width:56px}
 <div id="prSpread"></div>
 <div class="btns"><button id="bPrVar">Random variant</button></div>
 <div class="hint">Morph below 0 or above 1 to push past A or B. Variety 0 moves every slider together; 1 lets each slider pick its own point between A and B. Save a variant you like with Save look.</div>
-<h3>Tape measure</h3>
+<h3 data-i="tape">Tape measure</h3>
 <div class="hint">Height and girths of the shaped body in its rest pose, like a tailor's tape (1 Blender unit = 1 m). With a rig, the chest and hips are the widest and the waist and neck the narrowest between the right joints.</div>
 <div class="btns"><button id="bMeas" class="primary">Measure</button><button id="bMeasLive">Live: off</button><button id="bUnits">Units: cm</button><button id="bMeasKeep" title="Keep these numbers to compare the next ones against">Keep for compare</button></div>
 <div class="row"><label style="flex:0 0 170px">Extra girth at % of height</label><input id="measCustom" class="txt" type="number" min="0" max="99" step="1" value="0"></div>
 <div id="measOut"></div>
-<h3>Pose tester</h3>
+<h3 data-i="pose">Pose tester</h3>
 <div class="hint">Pose the rig and watch the real skinning in the mirror. Left-side poses are mirrored to the right.</div>
 <div id="poseBtns" class="btns"></div>
 <div class="row"><select id="animSel" style="flex:1"></select><button id="bPlay" class="primary">Play</button><button id="bStop">Stop</button></div>
@@ -108,7 +111,7 @@ table.meas td.d{color:#8d94a5;text-align:right;width:56px}
 <div class="row"><label style="flex:1"><input type="checkbox" id="bkAssign"> put the new action on the rig</label></div>
 <div class="hint" id="bkList"></div>
 </details>
-<h3>Weights and skin check</h3>
+<h3 data-i="weights">Weights and skin check</h3>
 <div class="hint">Colour the model to find skinning problems. Works on the posed mesh.</div>
 <div class="btns" id="ovBtns"><button data-ov="none">Off</button><button data-ov="weights">Bone weights</button><button data-ov="stretch">Stretch</button><button data-ov="problems">Problems</button><button data-ov="symmetry">Symmetry</button></div>
 <div class="row"><label style="flex:0 0 52px">Group</label><select id="ovBone" style="flex:1"></select></div>
@@ -131,7 +134,7 @@ table.meas td.d{color:#8d94a5;text-align:right;width:56px}
 <div class="btns"><button id="bSymRebR" title="Keep the left side; the right becomes its mirror">Rebuild right from left</button><button id="bSymRebL" title="Keep the right side; the left becomes its mirror">Rebuild left from right</button></div>
 <div class="hint" id="symRep"></div>
 </details>
-<h3>Surface textures</h3>
+<h3 data-i="texture">Surface textures</h3>
 <div class="hint">Scales, bumps and more on the faces you pick: select faces in Blender's Edit Mode, then press Add. Detail adds vertices only there; Scale is the size of one scale or bump.</div>
 <div class="row"><label style="flex:0 0 60px">Pattern</label><select id="txPat" style="flex:1"></select></div>
 <div class="hint" id="txDoc"></div>
@@ -141,14 +144,14 @@ table.meas td.d{color:#8d94a5;text-align:right;width:56px}
 <div id="txList"></div>
 <div class="btns" id="txBakeRow" style="display:none"><button id="bTxBake">Bake textures into the mesh</button><label style="flex:1;align-self:center"><input type="checkbox" id="txForce"> rebuild even if the mesh changed</label></div>
 <div class="hint" id="txEdited"></div>
-<h3>UV preview</h3>
+<h3 data-i="uv">UV preview</h3>
 <div class="hint">See the mesh's UV map with a placeholder colour per face, here and on the mirror. Colour by each face, each island (separate piece of the map), or stretch (blue = squashed in the map, green = even, red = stretched). No UV map yet? Unwrap preview shows what Blender's Smart UV Project would make, on a copy: your mesh is not changed. Scroll on the map to zoom, drag to move.</div>
 <div class="btns"><button id="uvShow">Show UV map</button><button id="uvUnwrap">Unwrap preview</button><button id="uvOff">Hide</button></div>
 <div class="row"><label>Colours</label><select id="uvColor"><option value="face">Each face</option><option value="island">Each island</option><option value="stretch">Stretch</option></select></div>
 <div class="row"><label>Colours on the mirror</label><input type="checkbox" id="uv3d" checked></div>
 <canvas id="uvCanvas" width="640" height="640" style="width:100%;max-width:340px;height:auto;aspect-ratio:1/1;background:#0f1117;border-radius:6px;display:none;cursor:grab"></canvas>
 <div class="hint" id="uvInfo"></div>
-<h3>Detail map</h3>
+<h3 data-i="detail">Detail map</h3>
 <div class="hint">Which areas deserve the most detail (red) and the least (blue). Place points and set their detail and radius; detail fades from each point's centre to its edge, measured along the surface. Shape Reduce uses it ("Use detail map").</div>
 <div class="btns"><button id="dmPlace">Place points: click the mirror</button><button id="dmCursor" title="Add a point where Blender's 3D cursor is">Add at 3D cursor</button><button id="dmShow">Show map</button><button id="dmPaint" title="Weight Paint on crayon_detail_paint: 0.5 = no change, 1 = more, 0 = less">Paint touch-up</button><button id="dmClear">Remove all</button></div>
 <div class="row"><label>Where circles overlap</label><select id="dmMode"><option value="overlap">Overlapping: effects add up</option><option value="nearest">Non-overlapping: closest point only</option></select></div>
@@ -160,10 +163,10 @@ table.meas td.d{color:#8d94a5;text-align:right;width:56px}
 <div class="btns"><button id="dmSugPrev">Preview suggestions</button><button id="dmSugAdd">Add them</button><button id="dmSugRep">Replace with them</button></div>
 </details>
 <div id="dmPoints"></div>
-<h3>Your tools</h3>
+<h3 data-i="tools">Your tools</h3>
 <div class="btns"><button id="bReload">Reload tools</button></div>
 <div id="tools"></div>
-<details id="termBox" open><summary><b>Terminal</b> <span class="hint">problems: <span id="termCount">0</span></span></summary>
+<details id="termBox" open><summary><span class="ico" data-i="terminal"></span><b>Terminal</b> <span class="hint">problems: <span id="termCount">0</span></span></summary>
 <div class="hint">What Crayon Mode and this page report: errors (red), slow steps that keep Blender busy (yellow), page problems and connection (orange), loads and files (blue), command results (green).</div>
 <div id="term" style="font:11px/1.35 Consolas,monospace;background:#0f1117;color:#c1c7d6;height:200px;overflow:auto;padding:6px;border-radius:6px;white-space:pre-wrap"></div>
 <div class="btns"><label style="font-size:12px;margin-right:8px"><input type="checkbox" id="termProb" onchange="$('term').classList.toggle('probonly',this.checked)"> Problems only</label><button onclick="$('term').innerHTML='';$('termCount').textContent='0'">Clear</button><button onclick="navigator.clipboard.writeText($('term').innerText);log('Terminal copied')">Copy all</button></div>
@@ -236,6 +239,46 @@ Extras: <kbd>Left drag</kbd> also orbits, <kbd>Right drag</kbd> pans (nothing is
 <kbd>2</kbd> <kbd>4</kbd> <kbd>6</kbd> <kbd>8</kbd> orbit in steps, <kbd>Ctrl</kbd>+those pan, <kbd>+</kbd> <kbd>-</kbd> zoom<br>
 <kbd>5</kbd> perspective / orthographic &nbsp; <kbd>Home</kbd> or <kbd>.</kbd> frame the model &nbsp; <kbd>Z</kbd> wireframe &nbsp; <kbd>C</kbd> crayon shading<br>
 Blender's Right view (3) shows the Deosin's face because it looks along +X.`;
+// Icons for panels and tool cards (drawn here, original art). Each family has its own colour AND its own look,
+// so a group is told apart by shape before you read a word:
+//   shaping  (orange)  rounded tile, solid dark silhouettes
+//   rig/pose (green)   round badge, dark stick lines with white joints
+//   surface  (magenta) hexagon, white patterns
+//   topology (cyan)    dark square with a cyan frame, thin wire lines with white points (like a wireframe);
+//                      the detail map is drawn as a heat map (red = most detail, blue = least) under a wire grid, like its overlay
+//   measure  (yellow)  yellow tile with ruler ticks, black lines with a red part
+//   other    (grey)    outline only, so it stays quiet
+// Each icon is [family, main part, accent part]; the accent uses the family's second colour.
+const FAM={
+ shape:{tile:'<rect x="1" y="1" width="28" height="28" rx="9" fill="#ff8a1f"/>',main:'fill="#2b1400" stroke="#2b1400" stroke-width="1.2"',acc:'fill="#fff" stroke="#fff" stroke-width="1.2"'},
+ rig:{tile:'<circle cx="15" cy="15" r="14" fill="#22c55e"/>',main:'fill="none" stroke="#06290f" stroke-width="2.6"',acc:'fill="#fff" stroke="#06290f" stroke-width="1.2"'},
+ surf:{tile:'<path d="M15 1l12.5 7v14L15 29 2.5 22V8z" fill="#d93df2"/>',main:'fill="none" stroke="#fff" stroke-width="2.2"',acc:'fill="#fff" stroke="#fff" stroke-width="1"'},
+ topo:{tile:'<rect x="1.5" y="1.5" width="27" height="27" rx="2.5" fill="#06182b" stroke="#22d3ee" stroke-width="1.6"/>',main:'fill="none" stroke="#22d3ee" stroke-width="1.5"',acc:'fill="#fff" stroke="none"'},
+ meas:{tile:'<rect x="1" y="1" width="28" height="28" rx="4" fill="#ffd60a"/><path d="M5 29v-4M10 29v-2.5M15 29v-4M20 29v-2.5M25 29v-4" stroke="#1a1400" stroke-width="1.4"/>',main:'fill="none" stroke="#1a1400" stroke-width="2.2"',acc:'fill="none" stroke="#e5261f" stroke-width="2.2"'},
+ misc:{tile:'<rect x="1.5" y="1.5" width="27" height="27" rx="7" fill="none" stroke="#6f7787" stroke-width="1.4"/>',main:'fill="none" stroke="#b9c0cd" stroke-width="1.8"',acc:'fill="none" stroke="#b9c0cd" stroke-width="1.8"'}};
+const ICONS={   // [family, main part, accent part], drawn in a 24 x 24 box
+ body:['shape','<circle cx="12" cy="4" r="2.7"/><path d="M3.5 8.3h17v2.6h-5.4V22h-2.4v-6.2h-1.4V22H8.9V10.9H3.5z"/>',''],
+ gscale:['shape','<rect x="7.5" y="7.5" width="9" height="9" rx="1.5"/>','<path d="M2.5 6V2.5H6M18 2.5h3.5V6M21.5 18v3.5H18M6 21.5H2.5V18" fill="none" stroke-width="2.2"/>'],
+ comp:['shape','<path d="M2.5 20.5v-4c0-1 .7-1.6 1.8-1.6C5 9.5 11.5 8 13.6 12.5V7.3c0-2 1-3.3 2.6-3.3h1.6c1.6 0 2.7 1.2 2.7 2.8V15c0 3.2-2.2 5.5-5.4 5.5z"/>','<path d="M6.8 13.6c1.4-1.6 3.6-1.8 5-.6" fill="none" stroke-width="1.8"/>'],
+ presets:['shape','<rect x="3" y="7" width="13" height="14" rx="2"/>','<path d="M7 3.5h11.5a2 2 0 0 1 2 2V17" fill="none" stroke-width="2.2"/><path d="M9.5 10.5l1 2.2 2.3.3-1.7 1.6.4 2.3-2-1.1-2 1.1.4-2.3-1.7-1.6 2.3-.3z" stroke="none"/>'],
+ pose:['rig','<path d="M12 9.5v6M12 15.5l-3.5 5.5M12 15.5l3.5 5M12 11L7 14M12 11l5-5.5"/>','<circle cx="10.3" cy="5.3" r="2.6"/>'],
+ weights:['rig','<path d="M8.5 15.5l7-7"/><circle cx="6.6" cy="15.2" r="1.9" fill="#06290f" stroke-width="1"/><circle cx="8.8" cy="17.4" r="1.9" fill="#06290f" stroke-width="1"/><circle cx="15.2" cy="6.6" r="1.9" fill="#06290f" stroke-width="1"/><circle cx="17.4" cy="8.8" r="1.9" fill="#06290f" stroke-width="1"/>','<path d="M17.5 13.5c1.5 2 2.5 3.3 2.5 4.5a2.5 2.5 0 0 1-5 0c0-1.2 1-2.5 2.5-4.5z"/>'],
+ texture:['surf','<path d="M4 9a2.7 2.7 0 0 1 5.3 0 2.7 2.7 0 0 1 5.4 0 2.7 2.7 0 0 1 5.3 0M4 15a2.7 2.7 0 0 1 5.3 0 2.7 2.7 0 0 1 5.4 0 2.7 2.7 0 0 1 5.3 0"/>','<path d="M6.7 12a2.7 2.7 0 0 1 5.3 0 2.7 2.7 0 0 1 5.3 0" fill="none" stroke-width="2.2" opacity=".55"/>'],
+ uv:['surf','<path d="M9 4h6v5h5v6h-5v5H9v-5H4V9h5z"/>','<rect x="9" y="9" width="6" height="6"/>'],
+ detail:['topo','<circle cx="12" cy="12" r="10.9" fill="#fff" stroke="none"/><circle cx="12" cy="12" r="9.5" fill="#1d4dff" stroke="#000" stroke-width=".7"/><circle cx="12.6" cy="11.4" r="7.7" fill="#00e8ff" stroke="#000" stroke-width=".7"/><circle cx="13.1" cy="10.9" r="6" fill="#22ff4e" stroke="#000" stroke-width=".7"/><circle cx="13.5" cy="10.5" r="4.4" fill="#fff200" stroke="#000" stroke-width=".7"/><circle cx="13.8" cy="10.2" r="2.9" fill="#ff7a00" stroke="#000" stroke-width=".7"/><circle cx="14" cy="10" r="1.5" fill="#ff0f3c" stroke="#000" stroke-width=".7"/>','<path d="M5 5.0V19.0M5.0 5H19.0M8.5 2.7V21.3M2.7 8.5H21.3M12 2.1V21.9M2.1 12H21.9M15.5 2.7V21.3M2.7 15.5H21.3M19 5.0V19.0M5.0 19H19.0" fill="none" stroke="#06182b" stroke-width=".5" opacity=".7"/>'],   // heat map: red = most detail, blue = least
+ tools:['misc','<path d="M14.5 6.5a4 4 0 0 0-5 5L4 17l3 3 5.5-5.5a4 4 0 0 0 5-5l-2.5 2.5-2.5-.5-.5-2.5z"/>',''],
+ terminal:['misc','<rect x="3" y="5" width="18" height="14" rx="2"/>','<path d="M7 10l3 2-3 2M12 15h5"/>'],
+ retopo:['topo','<path d="M4 4h16v16H4zM4 9.3h16M4 14.7h16M9.3 4v16M14.7 4v16"/>','<circle cx="9.3" cy="9.3" r="1.4"/><circle cx="14.7" cy="9.3" r="1.4"/><circle cx="9.3" cy="14.7" r="1.4"/><circle cx="14.7" cy="14.7" r="1.4"/>'],
+ tidy:['topo','<path d="M3 7l4-2.5 3 3.5 5-3 6 2M3 17h18"/>','<circle cx="3" cy="17" r="1.4"/><circle cx="7.5" cy="17" r="1.4"/><circle cx="12" cy="17" r="1.4"/><circle cx="16.5" cy="17" r="1.4"/><circle cx="21" cy="17" r="1.4"/><path d="M12 9.5v4.5M10 12l2 2 2-2" fill="none" stroke="#fff" stroke-width="1.5"/>'],
+ shape_reduce:['topo','<path d="M12 3L21.5 20h-19zM7.3 11.5h9.4L12 20z"/>','<circle cx="12" cy="3" r="1.4"/><circle cx="21.5" cy="20" r="1.4"/><circle cx="2.5" cy="20" r="1.4"/><circle cx="7.3" cy="11.5" r="1.1" opacity=".45"/><circle cx="16.7" cy="11.5" r="1.1" opacity=".45"/><circle cx="12" cy="20" r="1.1" opacity=".45"/>'],
+ tape:['meas','<rect x="3" y="5" width="12" height="12" rx="3"/><circle cx="9" cy="11" r="2"/>','<path d="M15 14h6.5M18 14v-2M21 14v-2"/>'],
+ hurtbox:['meas','<circle cx="12" cy="7" r="2"/><path d="M12 9.5V14M8.5 11.5h7M10 19l2-5 2 5"/>','<rect x="4.5" y="2.5" width="15" height="19" rx="1" stroke-dasharray="3 2"/>'],
+ tool:['misc','<path d="M9 3v4M15 3v4M7 7h10v4a5 5 0 0 1-10 0zM12 16v5"/>','']};
+function icoSvg(key){const k=ICONS[key]?key:'tool',[fam,d,d2]=ICONS[k],f=FAM[fam];
+  return '<svg viewBox="0 0 30 30" width="30" height="30" stroke-linecap="round" stroke-linejoin="round">'+f.tile+'<g transform="translate(4.5 4.5) scale(.875)"><g '+f.main+'>'+d+'</g>'+(d2?'<g '+f.acc+'>'+d2+'</g>':'')+'</g></svg>'}   // constant markup only
+function icoEl(key){const sp=document.createElement('span');sp.className='ico';sp.innerHTML=icoSvg(key);return sp}
+document.querySelectorAll('h3[data-i]').forEach(h=>h.prepend(icoEl(h.dataset.i)));
+document.querySelectorAll('span.ico[data-i]').forEach(s=>s.replaceWith(icoEl(s.dataset.i)));
 // Text from Blender (names of groups, objects, tools) is never trusted as HTML: put it through esc() before innerHTML,
 // or set it with textContent. A .blend could carry a group named like a script tag.
 function esc(t){return String(t).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
@@ -416,7 +459,7 @@ const toolVals={};
 function renderTools(list){
   const sig=JSON.stringify(list);if(sig===toolSig)return;toolSig=sig;const box=$('tools');box.innerHTML='';
   if(!list.length){box.innerHTML='<div class="hint">No tools yet. Put a .py file in the tools folder (see tools/example_widen.py in the add-on folder), or make a Blender text block named tool_something. Saved files reload by themselves.</div>';return}
-  list.forEach(t=>{const d=document.createElement('div');d.className='tool';const b=document.createElement('b');b.textContent=t.label;d.appendChild(b);
+  list.forEach(t=>{const d=document.createElement('div');d.className='tool';const b=document.createElement('b');b.appendChild(icoEl(t.icon||t.id));b.appendChild(document.createTextNode(t.label));d.appendChild(b);
     if(t.doc){const h=document.createElement('div');h.className='hint';h.textContent=t.doc;d.appendChild(h)}
     const vals=toolVals[t.id]||(toolVals[t.id]={});let live=false;   // (kept across rebuilds of the card)
     const init=(p,def)=>{if(!(p.name in vals)||(p.type==='choice'&&!(p.options||[]).includes(vals[p.name])))vals[p.name]=def;return vals[p.name]};
