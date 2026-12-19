@@ -1,7 +1,7 @@
 bl_info = {
     "name": "Crayon Mode (For Blender)",
     "author": "Dom + Claude",
-    "version": (3, 18, 0),
+    "version": (3, 19, 0),
     "blender": (4, 2, 0),
     "location": "3D Viewport > Sidebar (N) > Crayon",
     "description": "Browser page that mirrors Blender and runs your own tools (shape, pose, weights, topology)",
@@ -36,6 +36,7 @@ from . import tidy  # noqa: F401  (Tidy: check the layout, relax, join quads)
 from . import shapereduce  # noqa: F401  (Shape Reduce: fewer vertices in one part, keeping its shape)
 from . import hurtbox  # noqa: F401  (Hurtbox sizes: the body measured in Purgatory units)
 from . import weightcopy  # noqa: F401  (Weight copy: the body's skin weights onto another mesh)
+from . import canvasdraw  # noqa: F401  (Canvas Draw: draw a shape on a canvas in the page, build it as a mesh)
 from . import texture_ui  # (the same textures from Blender's sidebar and Edit Mode's Face menu)
 
 

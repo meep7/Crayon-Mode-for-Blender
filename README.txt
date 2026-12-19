@@ -1,4 +1,4 @@
-CRAYON MODE (FOR BLENDER)  -  version 3.18
+CRAYON MODE (FOR BLENDER)  -  version 3.19
 A browser page that mirrors Blender live and lets you shape your model with sliders and your own tools. Blender 4.2 or newer (tested on 5.3).
 
 INSTALL (once)
@@ -50,6 +50,16 @@ BODY COMPOSITION (v3.2) - works on any model
 5. "Apply to mesh" bakes the result (only works if no other shape keys exist).
 Notes: tested in Blender 5.3 (headless and the page in a browser). Extreme settings can still fold a few
 triangles (arm/torso, mouth). Relief amplitudes are first guesses; edit them per group in the table.
+
+NEW IN 3.19: Canvas Draw, step 1
+ - A Canvas Draw panel: pick a plane (top, front or side) and a size, draw closed outlines with the pencil or the preset
+   circle, triangle and rectangle, then Fill Space inside them (between two circles it fills the ring); Erase Space empties
+   a filled area. Every piece stays separate: Select to move it or drag a shape's corner to resize it; rename or delete it
+   in the list. Undo and Clear.
+ - Build mesh traces the filled area's outlines (holes included), smooths the pixel steps and makes a flat mesh on the plane,
+   named after the canvas. The drawing is kept on the object, so Load a canvas brings it back to edit and build again.
+ - This is the base of a drawing mode that will also draw on existing models; the next steps (canvases on a model's
+   surface, wall strips, surfaces, Triangles or Quads) follow the Canvas Draw design doc.
 
 NEW IN 3.18: Weight copy
  * Weight copy (tool card) copies the skin weights of the loaded body onto another mesh in the scene: armour, clothes,

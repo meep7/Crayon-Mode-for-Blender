@@ -151,6 +151,18 @@ table.meas td.d{color:#8d94a5;text-align:right;width:56px}
 <div class="row"><label>Colours on the mirror</label><input type="checkbox" id="uv3d" checked></div>
 <canvas id="uvCanvas" width="640" height="640" style="width:100%;max-width:340px;height:auto;aspect-ratio:1/1;background:#0f1117;border-radius:6px;display:none;cursor:grab"></canvas>
 <div class="hint" id="uvInfo"></div>
+<h3 data-i="canvas">Canvas Draw</h3>
+<div class="hint">Draw a flat shape and build it as a mesh. Draw closed outlines with the pencil or the preset shapes, then use Fill Space inside them; Erase Space empties a filled area again. Every piece stays separate: pick it with Select to move or resize it, or rename and delete it in the list.</div>
+<div class="row"><label>Canvas name</label><input type="text" id="cvName" value="Canvas 1" maxlength="60" style="flex:1"></div>
+<div class="row"><label>Plane</label><select id="cvPlane" style="flex:1"><option value="top">Top (seen from above)</option><option value="front">Front</option><option value="side">Side</option></select></div>
+<div class="row"><label>Size across (m)</label><input type="number" id="cvSize" value="2" min="0.01" max="1000" step="0.1" style="flex:1"></div>
+<div class="btns" id="cvTools"><button data-t="select">Select</button><button data-t="pencil" class="on">Pencil</button><button data-t="circle">Circle</button><button data-t="tri">Triangle</button><button data-t="rect">Rectangle</button><button data-t="fill">Fill Space</button><button data-t="erase">Erase Space</button></div>
+<div class="row"><label>Line width</label><input type="range" id="cvBrush" min="1" max="12" value="2"><span class="val" id="cvBrushV">2</span></div>
+<canvas id="cvCanvas" width="512" height="512" style="width:100%;max-width:340px;height:auto;aspect-ratio:1/1;background:#0f1117;border-radius:6px;touch-action:none;cursor:crosshair"></canvas>
+<div class="hint" id="cvInfo"></div>
+<div id="cvPieces"></div>
+<div class="btns"><button id="cvUndo">Undo</button><button id="cvClear">Clear</button><button id="cvBuild" class="primary">Build mesh</button><label style="flex:1;align-self:center;font-size:12px"><input type="checkbox" id="cvReplace"> Replace my edits</label></div>
+<div class="row"><label>Load a canvas</label><select id="cvLoad" style="flex:1"></select><button id="cvLoadBtn">Load</button></div>
 <h3 data-i="detail">Detail map</h3>
 <div class="hint">Which areas deserve the most detail (red) and the least (blue). Place points and set their detail and radius; detail fades from each point's centre to its edge, measured along the surface. Shape Reduce uses it ("Use detail map").</div>
 <div class="btns"><button id="dmPlace">Place points: click the mirror</button><button id="dmCursor" title="Add a point where Blender's 3D cursor is">Add at 3D cursor</button><button id="dmShow">Show map</button><button id="dmPaint" title="Weight Paint on crayon_detail_paint: 0.5 = no change, 1 = more, 0 = less">Paint touch-up</button><button id="dmClear">Remove all</button></div>
@@ -273,6 +285,7 @@ const ICONS={   // [family, main part, accent part], drawn in a 24 x 24 box
  shape_reduce:['topo','<path d="M12 3L21.5 20h-19zM7.3 11.5h9.4L12 20z"/>','<circle cx="12" cy="3" r="1.4"/><circle cx="21.5" cy="20" r="1.4"/><circle cx="2.5" cy="20" r="1.4"/><circle cx="7.3" cy="11.5" r="1.1" opacity=".45"/><circle cx="16.7" cy="11.5" r="1.1" opacity=".45"/><circle cx="12" cy="20" r="1.1" opacity=".45"/>'],
  tape:['meas','<rect x="3" y="5" width="12" height="12" rx="3"/><circle cx="9" cy="11" r="2"/>','<path d="M15 14h6.5M18 14v-2M21 14v-2"/>'],
  hurtbox:['meas','<circle cx="12" cy="7" r="2"/><path d="M12 9.5V14M8.5 11.5h7M10 19l2-5 2 5"/>','<rect x="4.5" y="2.5" width="15" height="19" rx="1" stroke-dasharray="3 2"/>'],
+ canvas:['shape','<rect x="2.5" y="4.5" width="15" height="15" rx="1.5" fill="none" stroke-width="2"/>','<path d="M20.5 2.5l2 2-9 9-3 1 1-3z"/>'],
  tool:['misc','<path d="M9 3v4M15 3v4M7 7h10v4a5 5 0 0 1-10 0zM12 16v5"/>','']};
 function icoSvg(key){const k=ICONS[key]?key:'tool',[fam,d,d2]=ICONS[k],f=FAM[fam];
   return '<svg viewBox="0 0 30 30" width="30" height="30" stroke-linecap="round" stroke-linejoin="round">'+f.tile+'<g transform="translate(4.5 4.5) scale(.875)"><g '+f.main+'>'+d+'</g>'+(d2?'<g '+f.acc+'>'+d2+'</g>':'')+'</g></svg>'}   // constant markup only
@@ -897,6 +910,150 @@ async function termFetch(upTo){
     (j.lines||[]).forEach(l=>{termAdd(l[2],l[3],l[1])});termSeen=j.last||upTo}catch(e){}}
 window.addEventListener('error',e=>termOnce('page',(e.message||'error')+(e.lineno?' (page line '+e.lineno+')':'')));
 window.addEventListener('unhandledrejection',e=>termOnce('page','unhandled: '+(e.reason&&e.reason.message||e.reason)));
+// ---------------- Canvas Draw (canvasdraw.py; design: "Crayon Mode: Canvas Draw design"). Every piece keeps its own pixels:
+// pencil strokes and preset outlines are drawn into a mask when needed; Fill Space makes a filled piece from the area an outline
+// closes; Erase Space empties a filled area. Build sends the filled pixels; Blender traces their outlines and fills between them.
+const CV={res:256,pieces:[],tool:'pencil',sel:null,undo:[],next:1,drag:null,names:''};
+const CV_KIND={stroke:'Pencil line',circle:'Circle',tri:'Triangle',rect:'Rectangle',fill:'Filled area'};
+const CV_HINT={select:'Click a piece to select it; drag to move it. Drag a corner of a selected shape to resize it.',
+  pencil:'Drag to draw. Close the outline before filling it.',circle:'Drag out a circle (an outline: fill it after).',
+  tri:'Drag out a triangle (an outline: fill it after).',rect:'Drag out a rectangle (an outline: fill it after).',
+  fill:'Click inside a closed outline to fill it. Between two circles, it fills the ring.',erase:'Click a filled area to empty it.'};
+const cvC=$('cvCanvas'),cvX=cvC.getContext('2d'),cvOff=document.createElement('canvas');cvOff.width=cvOff.height=CV.res;
+const cvOX=cvOff.getContext('2d',{willReadFrequently:true});
+function cvInfo(t){$('cvInfo').textContent=t||CV_HINT[CV.tool]}
+function cvMask(p){
+  if(p.kind==='fill')return p.mask;
+  if(p._m)return p._m;
+  const R=CV.res,c=cvOX;c.clearRect(0,0,R,R);c.strokeStyle='#fff';c.fillStyle='#fff';c.lineWidth=p.w;c.lineCap='round';c.lineJoin='round';c.beginPath();
+  if(p.kind==='stroke'){const q=p.pts;if(q.length===1){c.arc(q[0][0],q[0][1],p.w/2,0,7);c.fill()}else{c.moveTo(q[0][0],q[0][1]);for(const t of q)c.lineTo(t[0],t[1]);c.stroke()}}
+  else{const x0=Math.min(p.x0,p.x1),x1=Math.max(p.x0,p.x1),y0=Math.min(p.y0,p.y1),y1=Math.max(p.y0,p.y1);
+    if(p.kind==='circle')c.ellipse((x0+x1)/2,(y0+y1)/2,Math.max(.5,(x1-x0)/2),Math.max(.5,(y1-y0)/2),0,0,Math.PI*2);
+    else if(p.kind==='tri'){c.moveTo((x0+x1)/2,y0);c.lineTo(x1,y1);c.lineTo(x0,y1);c.closePath()}
+    else c.rect(x0,y0,x1-x0,y1-y0);
+    c.stroke()}
+  const d=c.getImageData(0,0,R,R).data,m=new Uint8Array(R*R);for(let i=0;i<m.length;i++)m[i]=d[i*4+3]>=128?1:0;
+  return p._m=m}
+function cvLines(){const m=new Uint8Array(CV.res*CV.res);for(const p of CV.pieces)if(p.kind!=='fill'){const a=cvMask(p);for(let i=0;i<m.length;i++)m[i]|=a[i]}return m}
+function cvSolid(){const m=new Uint8Array(CV.res*CV.res);for(const p of CV.pieces)if(p.kind==='fill'){const a=p.mask;for(let i=0;i<m.length;i++)m[i]|=a[i]}return m}
+function cvBox(p){
+  if(p.kind==='circle'||p.kind==='tri'||p.kind==='rect')return[Math.min(p.x0,p.x1),Math.min(p.y0,p.y1),Math.max(p.x0,p.x1),Math.max(p.y0,p.y1)];
+  if(p.kind==='stroke'){let b=[1e9,1e9,-1e9,-1e9];for(const t of p.pts)b=[Math.min(b[0],t[0]),Math.min(b[1],t[1]),Math.max(b[2],t[0]),Math.max(b[3],t[1])];const h=p.w/2;return[b[0]-h,b[1]-h,b[2]+h,b[3]+h]}
+  const R=CV.res;let b=[R,R,0,0];for(let i=0;i<p.mask.length;i++)if(p.mask[i]){const x=i%R,y=(i/R)|0;b=[Math.min(b[0],x),Math.min(b[1],y),Math.max(b[2],x+1),Math.max(b[3],y+1)]}return b}
+function cvSnap(){return{next:CV.next,pieces:CV.pieces.map(p=>{const q=Object.assign({},p);delete q._m;if(p.mask)q.mask=p.mask.slice();if(p.pts)q.pts=p.pts.map(t=>t.slice());return q})}}
+function cvPush(){CV.undo.push(cvSnap());if(CV.undo.length>60)CV.undo.shift()}
+function cvDraw(){
+  const R=CV.res,img=cvOX.createImageData(R,R),d=img.data,lines=cvLines();cvRefill(lines);const solid=cvSolid();
+  for(let i=0;i<R*R;i++){const o=i*4;if(lines[i]){d[o]=230;d[o+1]=232;d[o+2]=240;d[o+3]=255}else if(solid[i]){d[o]=76;d[o+1]=110;d[o+2]=245;d[o+3]=200}}
+  cvOX.putImageData(img,0,0);cvX.clearRect(0,0,cvC.width,cvC.height);
+  const S=cvC.width/R;cvX.strokeStyle='#1f2330';cvX.lineWidth=1;cvX.beginPath();
+  for(let g=32;g<R;g+=32){cvX.moveTo(g*S+.5,0);cvX.lineTo(g*S+.5,cvC.height);cvX.moveTo(0,g*S+.5);cvX.lineTo(cvC.width,g*S+.5)}cvX.stroke();
+  cvX.imageSmoothingEnabled=false;cvX.drawImage(cvOff,0,0,cvC.width,cvC.height);
+  const p=CV.pieces.find(q=>q.id===CV.sel);
+  if(p){const b=cvBox(p);cvX.strokeStyle='#ffd479';cvX.setLineDash([5,4]);cvX.strokeRect(b[0]*S,b[1]*S,(b[2]-b[0])*S,(b[3]-b[1])*S);cvX.setLineDash([]);
+    if(p.x0!==undefined){cvX.fillStyle='#ffd479';for(const[x,y]of[[b[0],b[1]],[b[2],b[1]],[b[0],b[3]],[b[2],b[3]]])cvX.fillRect(x*S-4,y*S-4,8,8)}}}
+function cvList(){
+  const el=$('cvPieces');el.innerHTML='';
+  CV.pieces.forEach(p=>{const r=document.createElement('div');r.className='row';r.style.background=p.id===CV.sel?'#262a38':'';
+    const n=document.createElement('input');n.type='text';n.value=p.name;n.maxLength=40;n.style.flex='1';n.style.minWidth='0';n.title='Rename this piece';
+    n.onchange=()=>{cvPush();p.name=n.value.trim()||p.name;cvList()};n.onfocus=()=>{CV.sel=p.id;cvDraw()};
+    const k=document.createElement('span');k.className='hint';k.textContent=p.open?'Fill: outline open':CV_KIND[p.kind];if(p.open)k.style.color='#ff8f6b';k.style.flex='0 0 70px';
+    const del=document.createElement('button');del.textContent='Delete';del.style.flex='0 0 auto';del.onclick=()=>{cvPush();CV.pieces=CV.pieces.filter(q=>q!==p);if(CV.sel===p.id)CV.sel=null;cvRedraw()};
+    r.append(n,k,del);el.appendChild(r)});
+  if(!CV.pieces.length)el.innerHTML='<div class="hint">No pieces yet.</div>'}
+function cvRedraw(){cvDraw();cvList()}
+function cvAt(e){const r=cvC.getBoundingClientRect();return[Math.max(0,Math.min(CV.res-.01,(e.clientX-r.left)/r.width*CV.res)),Math.max(0,Math.min(CV.res-.01,(e.clientY-r.top)/r.height*CV.res))]}
+function cvAdd(kind,extra){const n=CV.pieces.filter(p=>p.kind===kind).length+1;const p=Object.assign({id:CV.next++,kind,name:CV_KIND[kind]+' '+n,w:+$('cvBrush').value},extra);CV.pieces.push(p);return p}
+function cvFlood(ok,start){const R=CV.res,out=new Uint8Array(R*R),st=[start];let edge=false;out[start]=1;
+  while(st.length){const i=st.pop(),x=i%R,y=(i/R)|0;if(x===0||y===0||x===R-1||y===R-1)edge=true;
+    for(const j of[x>0?i-1:-1,x<R-1?i+1:-1,y>0?i-R:-1,y<R-1?i+R:-1])if(j>=0&&!out[j]&&ok(j)){out[j]=1;st.push(j)}}
+  return{out,edge}}
+// A filled area remembers the point you clicked (its seed). Whenever an outline moves, changes size or goes away, every fill is
+// worked out again from its seed, so it follows its outlines; if its outline is no longer closed it keeps its last shape and the
+// list says so.
+function cvRegion(x,y,lines){
+  const R=CV.res,i=Math.min(R-1,Math.max(0,y|0))*R+Math.min(R-1,Math.max(0,x|0));
+  if(lines[i])return{why:'online'};
+  const {out,edge}=cvFlood(j=>!lines[j],i);
+  if(edge)return{why:'open'};
+  for(let j=0;j<R*R;j++)if(lines[j]&&!out[j]){const a=j%R,b=(j/R)|0;let near=false;
+    for(let dy=-1;dy<=1&&!near;dy++)for(let dx=-1;dx<=1;dx++){const u=a+dx,v=b+dy;if(u>=0&&v>=0&&u<R&&v<R&&out[v*R+u]===1){near=true;break}}if(near)out[j]=2}
+  for(let j=0;j<R*R;j++)if(out[j])out[j]=1;
+  return{mask:out}}
+function cvRefill(lines){
+  for(const p of CV.pieces)if(p.kind==='fill'&&p.sx!==undefined){const r=cvRegion(p.sx,p.sy,lines);
+    if(r.mask){p.mask=r.mask;p.open=false}else p.open=true}}
+function cvFill(x,y){
+  const r=cvRegion(x,y,cvLines());
+  if(r.why==='online'){cvInfo('That is on a line: click inside the outline.');return}
+  if(r.why==='open'){cvInfo("That area isn't closed: it runs off the edge of the canvas. Close the outline, then fill.");return}
+  cvPush();const p=cvAdd('fill',{mask:r.mask,sx:x,sy:y});CV.sel=p.id;cvInfo('Filled. Build mesh makes it in Blender.');cvRedraw()}
+function cvErase(x,y){
+  const R=CV.res,i=(y|0)*R+(x|0);
+  for(let k=CV.pieces.length-1;k>=0;k--){const p=CV.pieces[k];if(p.kind!=='fill'||!p.mask[i])continue;
+    cvPush();CV.pieces.splice(k,1);if(CV.sel===p.id)CV.sel=null;cvInfo('Emptied.');cvRedraw();return}
+  cvInfo('Nothing is filled there.')}
+function cvPick(x,y){const R=CV.res;   // a line under the pointer wins over a filled area (fills cover the lines they touch)
+  for(const pass of['line','fill'])for(let k=CV.pieces.length-1;k>=0;k--){const p=CV.pieces[k];if((p.kind==='fill')!==(pass==='fill'))continue;const m=cvMask(p);
+    for(let dy=-2;dy<=2;dy++)for(let dx=-2;dx<=2;dx++){const u=(x|0)+dx,v=(y|0)+dy;if(u>=0&&v>=0&&u<R&&v<R&&m[v*R+u])return p}}
+  return null}
+function cvMove(p,o,dx,dy){
+  if(p.kind==='stroke')p.pts=o.pts.map(t=>[t[0]+dx,t[1]+dy]);
+  else if(p.kind==='fill'&&o.sx!==undefined){p.sx=o.sx+dx;p.sy=o.sy+dy}
+  else if(p.kind==='fill'){const R=CV.res,ix=Math.round(dx),iy=Math.round(dy),m=new Uint8Array(R*R);
+    for(let j=0;j<R*R;j++)if(o.mask[j]){const u=j%R+ix,v=((j/R)|0)+iy;if(u>=0&&v>=0&&u<R&&v<R)m[v*R+u]=1}p.mask=m}
+  else{p.x0=o.x0+dx;p.x1=o.x1+dx;p.y0=o.y0+dy;p.y1=o.y1+dy}
+  delete p._m}
+cvC.addEventListener('pointerdown',e=>{
+  const [x,y]=cvAt(e),t=CV.tool;cvC.setPointerCapture(e.pointerId);
+  if(t==='fill'){cvFill(x,y);return}
+  if(t==='erase'){cvErase(x,y);return}
+  if(t==='pencil'){cvPush();const p=cvAdd('stroke',{pts:[[x,y]]});CV.sel=p.id;CV.drag={kind:'draw',p}}
+  else if(t==='circle'||t==='tri'||t==='rect'){cvPush();const p=cvAdd(t,{x0:x,y0:y,x1:x,y1:y});CV.sel=p.id;CV.drag={kind:'draw',p}}
+  else{const cur=CV.pieces.find(q=>q.id===CV.sel);
+    if(cur&&cur.x0!==undefined){const S=cvC.getBoundingClientRect().width/CV.res,tol=6/S;
+      for(const[cx,cy]of[['x0','y0'],['x1','y0'],['x0','y1'],['x1','y1']])if(Math.abs(cur[cx]-x)<tol&&Math.abs(cur[cy]-y)<tol){cvPush();CV.drag={kind:'size',p:cur,cx,cy};return}}
+    const p=cvPick(x,y);CV.sel=p?p.id:null;
+    if(p){cvPush();CV.drag={kind:'move',p,o:cvSnap().pieces.find(q=>q.id===p.id),x,y}}}
+  cvRedraw()});
+cvC.addEventListener('pointermove',e=>{const D=CV.drag;if(!D)return;const [x,y]=cvAt(e),p=D.p;
+  if(D.kind==='draw'){if(p.kind==='stroke'){const l=p.pts[p.pts.length-1];if(Math.hypot(l[0]-x,l[1]-y)>=.7)p.pts.push([x,y])}else{p.x1=x;p.y1=y}delete p._m}
+  else if(D.kind==='size'){p[D.cx]=x;p[D.cy]=y;delete p._m}
+  else cvMove(p,D.o,x-D.x,y-D.y);
+  cvDraw()});
+cvC.addEventListener('pointerup',()=>{const D=CV.drag;CV.drag=null;if(!D)return;const p=D.p;
+  if(D.kind==='draw'&&p.x0!==undefined&&Math.abs(p.x1-p.x0)<2&&Math.abs(p.y1-p.y0)<2){CV.pieces=CV.pieces.filter(q=>q!==p);CV.undo.pop();CV.sel=null;cvInfo('Drag to size the shape.')}
+  cvRedraw()});
+document.querySelectorAll('#cvTools button').forEach(b=>b.onclick=()=>{CV.tool=b.dataset.t;document.querySelectorAll('#cvTools button').forEach(c=>c.classList.toggle('on',c===b));
+  cvC.style.cursor=CV.tool==='select'?'default':'crosshair';cvInfo()});
+$('cvBrush').oninput=()=>{$('cvBrushV').textContent=$('cvBrush').value;const p=CV.pieces.find(q=>q.id===CV.sel);if(p&&p.kind!=='fill'){p.w=+$('cvBrush').value;delete p._m;cvDraw()}};
+$('cvUndo').onclick=()=>{const s=CV.undo.pop();if(!s){cvInfo('Nothing to undo.');return}CV.pieces=s.pieces;CV.next=s.next;if(!CV.pieces.some(p=>p.id===CV.sel))CV.sel=null;cvRedraw()};
+$('cvClear').onclick=()=>{if(!CV.pieces.length)return;cvPush();CV.pieces=[];CV.sel=null;cvInfo('Cleared. Undo brings it back.');cvRedraw()};
+function cvRle(m){const o=[];let v=0,n=0;for(let i=0;i<m.length;i++){if(m[i]!==v){o.push(n);v=m[i];n=0}n++}o.push(n);return o}
+function cvUnrle(r,len){const m=new Uint8Array(len);let i=0,v=0;for(const n of r){if(v)m.fill(1,i,i+n);i+=n;v^=1}return m}
+async function cvDeflate64(bytes){const s=new Blob([bytes]).stream().pipeThrough(new CompressionStream('deflate'));const b=new Uint8Array(await new Response(s).arrayBuffer());
+  let t='';for(let i=0;i<b.length;i+=0x8000)t+=String.fromCharCode.apply(null,b.subarray(i,i+0x8000));return btoa(t)}
+function cvSave(){return CV.pieces.map(p=>{const q={id:p.id,kind:p.kind,name:p.name,w:p.w};
+  if(p.kind==='fill'){q.rle=cvRle(p.mask);if(p.sx!==undefined){q.sx=+p.sx.toFixed(2);q.sy=+p.sy.toFixed(2)}}else if(p.kind==='stroke')q.pts=p.pts.map(t=>[+t[0].toFixed(2),+t[1].toFixed(2)]);else Object.assign(q,{x0:p.x0,y0:p.y0,x1:p.x1,y1:p.y1});return q})}
+$('cvBuild').onclick=async()=>{
+  const solid=cvSolid();if(!solid.some(v=>v)){cvInfo('Nothing is filled yet: draw a closed outline and use Fill Space inside it.');return}
+  const j=await api('canvas_build',{name:$('cvName').value.trim()||'Canvas',plane:$('cvPlane').value,size:+$('cvSize').value||2,res:CV.res,
+    solid:await cvDeflate64(solid),pieces:cvSave(),replace_edits:$('cvReplace').checked});
+  if(j.ok)cvInfo(j.message)};
+$('cvLoadBtn').onclick=async()=>{const name=$('cvLoad').value;if(!name)return;
+  const r=await fetch('/api/cmd?t='+TOKEN,{method:'POST',headers:{'X-Token':TOKEN,'Content-Type':'application/json'},body:JSON.stringify({op:'canvas_get',name})});
+  let j={};try{j=await r.json()}catch(e){}
+  if(!j.ok){log(j.error?'error: '+j.error:'could not load '+name);return}
+  const d=JSON.parse(j.message);cvPush();CV.res=d.res||256;cvOff.width=cvOff.height=CV.res;
+  CV.pieces=(d.pieces||[]).map(q=>{const p=Object.assign({},q);if(q.kind==='fill'){p.mask=cvUnrle(q.rle,CV.res*CV.res);delete p.rle}return p});
+  CV.next=CV.pieces.reduce((a,p)=>Math.max(a,p.id+1),1);CV.sel=null;
+  $('cvName').value=d.name;$('cvPlane').value=d.plane;$('cvSize').value=d.size;cvInfo('Loaded '+d.name+'.');cvRedraw()};
+function renderCanvas(st){if(!st)return;const names=(st.names||[]).join('\n');if(names===CV.names)return;CV.names=names;
+  const sel=$('cvLoad'),keep=sel.value;sel.innerHTML='';
+  if(!st.names.length){const o=document.createElement('option');o.value='';o.textContent='(none built yet)';sel.appendChild(o)}
+  for(const n of st.names){const o=document.createElement('option');o.value=n;o.textContent=n;sel.appendChild(o)}
+  if(st.names.includes(keep))sel.value=keep}
+cvInfo();cvRedraw();
 async function poll(){
   const t0=performance.now();let s=null,r=null;
   try{
@@ -922,7 +1079,7 @@ async function poll(){
   R('body shape',()=>renderSliders(s.sliders||[],s.groups||[],s.pivots||{}));R('tools',()=>renderTools(s.tools||[]));
   if(x.pose)R('pose tester',()=>renderPose(x.pose,s.overlay_bone,s.overlay,x.weights));R('overlay groups',()=>renderOvGroups(s.groups||[]));
   if(s.extra){R('body composition',()=>renderComp(x.comp,s.groups||[]));R('presets',()=>renderPresets(x.presets));R('tape measure',()=>renderMeasure(x.measure));
-    R('my poses',()=>renderPoselib(x.poselib));R('symmetry',()=>renderSym(x.symmetry,s.groups||[]));R('textures',()=>renderTexture(x.texture));R('rig bones',()=>renderRig(x.rigmap));R('detail map',()=>renderDetail(x.detail));R('shape reduce chart',()=>renderSR(x.sreduce));R('UV preview',()=>{renderUV(x.uv).catch(e=>termOnce('page','UV preview: '+e.message))});R('weight copy',()=>{renderWC(x.weight_copy).catch(e=>termOnce('page','Weight copy preview: '+e.message))});R('symmetry repair',()=>{const r=x.symrepair;$('symRep').textContent=r&&r.text?('Last check: '+r.text):''})}
+    R('my poses',()=>renderPoselib(x.poselib));R('symmetry',()=>renderSym(x.symmetry,s.groups||[]));R('textures',()=>renderTexture(x.texture));R('rig bones',()=>renderRig(x.rigmap));R('canvas draw',()=>renderCanvas(x.canvas));R('detail map',()=>renderDetail(x.detail));R('shape reduce chart',()=>renderSR(x.sreduce));R('UV preview',()=>{renderUV(x.uv).catch(e=>termOnce('page','UV preview: '+e.message))});R('weight copy',()=>{renderWC(x.weight_copy).catch(e=>termOnce('page','Weight copy preview: '+e.message))});R('symmetry repair',()=>{const r=x.symrepair;$('symRep').textContent=r&&r.text?('Last check: '+r.text):''})}
   pageBad.forEach(n=>{if(!bad.includes(n))pageBad.delete(n)});
   $('dot').className=s.status==='ok'?'ok':(s.loaded===false?'idle':'');
   {const lb=$('loadBtn'),want=s.suggest||'';lb.textContent=(s.loaded&&want&&want===s.target)?'Reload':('Load'+(want?' '+want:''));
