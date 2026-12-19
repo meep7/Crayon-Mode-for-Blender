@@ -185,6 +185,8 @@ table.meas td.d{color:#8d94a5;text-align:right;width:56px}
 <div class="hint" id="cvSurfInfo"></div>
 <div class="btns"><button id="cvSurfClear">Clear this surface's painting</button></div>
 </div>
+<div class="row"><label>Faces</label><select id="cvFaces" style="flex:1;min-width:0"><option value="all">Every face as built (dense)</option><option value="tris" selected>Fewest triangles that match</option><option value="quads">Fewest, joined into quads where they fit</option></select></div>
+<div class="row" id="cvDetailRow"><label>Detail (% of size)</label><input type="number" id="cvDetail" value="0.3" min="0.01" max="10" step="0.05" style="flex:1;min-width:0"><span class="val" id="cvDetailMM" style="flex:0 0 70px">6 mm</span></div>
 <div class="btns"><button id="cvUndo">Undo</button><button id="cvClear">Clear</button><button id="cvBuild" class="primary">Build mesh</button><label style="flex:1;align-self:center;font-size:12px"><input type="checkbox" id="cvReplace"> Replace my edits</label></div>
 <div class="row"><label>Load a canvas</label><select id="cvLoad" style="flex:1"></select><button id="cvLoadBtn">Load</button></div>
 <h3 data-i="detail">Detail map</h3>
@@ -1104,7 +1106,8 @@ $('cvBuild').onclick=async()=>{
   const j=await api('canvas_build',{name:$('cvName').value.trim()||'Canvas',plane:$('cvPlane').value,size:+$('cvSize').value||2,res:CV.res,
     solid:await cvDeflate64(solid),pieces:cvSave(),replace_edits:$('cvReplace').checked,
     walls:{on:cvWallsOn(),sides:CV.walls.sides,flat:+CV.walls.flat,top:+CV.walls.top,strips:CV.walls.strips},
-    surfaces:{top:await cvSurfPack('top'),bottom:await cvSurfPack('bottom')}});
+    surfaces:{top:await cvSurfPack('top'),bottom:await cvSurfPack('bottom')},
+    faces:{reduce:$('cvFaces').value!=='all',quads:$('cvFaces').value==='quads',detail:+$('cvDetail').value||0.3}});
   if(j.ok)cvInfo(j.message)};
 $('cvLoadBtn').onclick=async()=>{const name=$('cvLoad').value;if(!name)return;
   const r=await fetch('/api/cmd?t='+TOKEN,{method:'POST',headers:{'X-Token':TOKEN,'Content-Type':'application/json'},body:JSON.stringify({op:'canvas_get',name})});
@@ -1115,7 +1118,8 @@ $('cvLoadBtn').onclick=async()=>{const name=$('cvLoad').value;if(!name)return;
   CV.next=CV.pieces.reduce((a,p)=>Math.max(a,p.id+1),1);CV.sel=null;
   $('cvName').value=d.name;$('cvPlane').value=d.plane;$('cvSize').value=d.size;
   CV.walls=Object.assign({sides:{},strips:{},flat:0.3,top:1},d.walls||{});delete CV.walls.on;$('cvFlat').value=CV.walls.flat;$('cvTop').value=CV.walls.top;CV.loop='0';
-  const sf=d.surfaces||{};CV.surf={top:await cvSurfUnpack(sf.top),bottom:await cvSurfUnpack(sf.bottom)};cvInfo('Loaded '+d.name+'.');cvRedraw()};
+  const sf=d.surfaces||{};CV.surf={top:await cvSurfUnpack(sf.top),bottom:await cvSurfUnpack(sf.bottom)};
+  const fc=d.faces||{};$('cvFaces').value=fc.quads?'quads':(fc.reduce?'tris':(d.faces?'all':'tris'));if(fc.detail)$('cvDetail').value=fc.detail;cvDetailShow();cvInfo('Loaded '+d.name+'.');cvRedraw()};
 // ---- Walls: the cube picker and the wall strip (Canvas Draw step 3). Blender traces the outlines (canvas_outline) so the page and
 // the build agree on where each outline starts and which way it runs. A strip is STRIP_N heights round one outer outline, as a
 // fraction of "Strip top" (null = not drawn: the flat height). Holes copy their outer outline's strip until step 4.
@@ -1258,6 +1262,9 @@ async function cvSurfPack(side){const a=CV.surf[side];if(!a||!a.some(v=>Math.abs
 async function cvSurfUnpack(b64){if(!b64)return null;const bin=atob(b64),u=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)u[i]=bin.charCodeAt(i);
   const s=new Blob([u]).stream().pipeThrough(new DecompressionStream('deflate'));const q=new Int8Array(await new Response(s).arrayBuffer());
   const a=new Float32Array(q.length);for(let i=0;i<q.length;i++)a[i]=q[i]/127;return a}
+function cvDetailShow(){const mm=(+$('cvSize').value||2)*(+$('cvDetail').value||0.3)*10;$('cvDetailMM').textContent=(mm<10?mm.toFixed(1):Math.round(mm))+' mm';
+  $('cvDetailRow').style.display=$('cvFaces').value==='all'?'none':''}
+$('cvDetail').oninput=cvDetailShow;$('cvSize').addEventListener('input',cvDetailShow);$('cvFaces').onchange=cvDetailShow;cvDetailShow();
 function renderCanvas(st){if(!st)return;const names=(st.names||[]).join('\n');if(names===CV.names)return;CV.names=names;
   const sel=$('cvLoad'),keep=sel.value;sel.innerHTML='';
   if(!st.names.length){const o=document.createElement('option');o.value='';o.textContent='(none built yet)';sel.appendChild(o)}

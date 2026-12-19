@@ -186,6 +186,38 @@ cd.op_build({"name": "walled", "plane": "top", "size": 2.0, "res": res, "solid":
              "walls": {"on": True, "flat": 0.3, "top": 1.0, "strips": {"0": [0.8] * 512, "h0": [0.2] * 512}}})
 mid = [v.co.z for v in bpy.data.objects["walled"].data.vertices if abs(math.hypot(v.co.x, v.co.y) - 36 / 64) < 0.03 and v.co.z > 0.01]
 check(mid and 0.25 < min(mid) and max(mid) < 0.75, "unpainted, the top blends between a 0.8 m outer wall and a 0.2 m hole wall (%.2f to %.2f m)" % (min(mid or [0]), max(mid or [0])))
+# step 6: the fewest faces that still match, and quads where they fit
+from mathutils.bvhtree import BVHTree  # noqa: E402
+
+
+def bvh(o):
+    return BVHTree.FromPolygons([v.co[:] for v in o.data.vertices], [tuple(f.vertices) for f in o.data.polygons])
+
+
+wv = {"on": True, "flat": 0.3, "top": 1.0, "strips": {"0": wave}}
+cd.op_build({"name": "dense", "plane": "top", "size": 2.0, "res": res, "solid": b64(ring), "walls": wv})
+dense = bpy.data.objects["dense"]
+msg = cd.op_build({"name": "fewer", "plane": "top", "size": 2.0, "res": res, "solid": b64(ring), "walls": wv,
+                   "faces": {"reduce": True, "detail": 0.3}})
+few = bpy.data.objects["fewer"]
+ok, vol = solid_check(few)
+_, dvol = solid_check(dense)
+tree = bvh(dense)
+worst = max(tree.find_nearest(v.co)[3] for v in few.data.vertices)
+check(ok and len(few.data.polygons) < len(dense.data.polygons) * 0.8, "Fewest triangles cuts the faces and stays closed (%d to %d): %s" % (
+    len(dense.data.polygons), len(few.data.polygons), msg[-60:]))
+check(worst <= 0.006 + 1e-6 and abs(vol - dvol) / dvol < 0.02, "it stays within Detail (0.3%% of 2 m = 6 mm; worst %.1f mm) and keeps the volume" % (worst * 1000))
+try:
+    cd.op_build({"name": "fewer", "plane": "top", "size": 2.0, "res": res, "solid": b64(ring), "walls": wv, "faces": {"reduce": True, "detail": 0.3}})
+    check(True, "a reduced canvas rebuilds without the edit guard tripping")
+except RuntimeError as e:
+    check(False, "a reduced canvas rebuilds without the edit guard tripping: %s" % e)
+cd.op_build({"name": "quads", "plane": "top", "size": 2.0, "res": res, "solid": b64(ring), "walls": wv, "faces": {"quads": True, "detail": 0.3}})
+qo = bpy.data.objects["quads"]
+nq = sum(1 for f in qo.data.polygons if len(f.vertices) == 4)
+check(solid_check(qo)[0] and nq > len(qo.data.polygons) * 0.2, "Quads joins triangles into quads where they fit (%d of %d faces), still closed" % (nq, len(qo.data.polygons)))
+for nm in ("dense", "fewer", "quads"):
+    bpy.data.objects.remove(bpy.data.objects[nm])
 o2 = json.loads(cd.op_outline({"res": res, "solid": b64(ring)}))
 st = o2["outers"][0][0]
 check(len(o2["outers"]) == 1 and len(o2["holes"]) == 1 and st[0] == min(q[0] for q in o2["outers"][0]),
@@ -239,6 +271,17 @@ def browse():
         def n():
             return pg.evaluate("CV.pieces.length")
 
+        def build():                        # press Build mesh and wait for Blender's answer (a reduced build takes seconds)
+            before = pg.inner_text("#cvInfo")
+            pg.evaluate("$('cvInfo').textContent='(building)'")
+            pg.click("#cvBuild")
+            for _ in range(240):
+                t = pg.inner_text("#cvInfo")
+                if t != "(building)" and t != before:
+                    break
+                time.sleep(0.25)
+            time.sleep(0.5)
+
         tool("circle")
         drag((28, 28), (228, 228))
         drag((88, 88), (168, 168))
@@ -277,8 +320,7 @@ def browse():
         pg.evaluate("(()=>{const i=document.querySelectorAll('#cvPieces input')[2];i.value='donut body';i.dispatchEvent(new Event('change'))})()")
         out["names"] = pg.evaluate("CV.pieces.map(p=>p.name)")
         pg.fill("#cvName", "top-down donut")
-        pg.click("#cvBuild")
-        time.sleep(3)
+        build()
         out["build_info"] = pg.inner_text("#cvInfo")
         time.sleep(1)
         # walls: pick the sides on the cube (turning it to reach the hidden ones), then draw a wave on the strip
@@ -314,8 +356,7 @@ def browse():
         out["strip"] = pg.evaluate("(()=>{const a=CV.walls.strips['0']||[];const d=a.filter(v=>v!=null);return [d.length,Math.max(...d),Math.min(...d)]})()")
         pg.fill("#cvTop", "1.5")
         pg.dispatch_event("#cvTop", "change")
-        pg.click("#cvBuild")
-        time.sleep(3)
+        build()
         out["wall_info"] = pg.inner_text("#cvInfo")
         out["load_opts"] = pg.evaluate("[...$('cvLoad').options].map(o=>o.value)")
         pg.click("#cvClear")
@@ -342,8 +383,7 @@ def browse():
         if os.environ.get("SHOTS"):
             pg.query_selector("#cvWalls").screenshot(path=os.path.join(os.environ["SHOTS"], "canvas_hole_strip.png"))
         out["hole_strip"] = pg.evaluate("(()=>{const a=CV.walls.strips['h0']||[];const d=a.filter(v=>v!=null);return [d.length,Math.min(...d)]})()")
-        pg.click("#cvBuild")
-        time.sleep(3)
+        build()
         out["hole_build"] = pg.inner_text("#cvInfo")
         # step 5 in the page: paint a raised patch on the top, push the bottom down, build, then check it loads back
         sc = pg.query_selector("#cvSurf")
@@ -366,8 +406,7 @@ def browse():
         if os.environ.get("SHOTS"):
             pg.select_option("#cvSurfSide", "top")
             pg.query_selector("#cvSurfaces").screenshot(path=os.path.join(os.environ["SHOTS"], "canvas_surface.png"))
-        pg.click("#cvBuild")
-        time.sleep(3)
+        build()
         out["surf_build"] = pg.inner_text("#cvInfo")
         pg.click("#cvClear")
         pg.evaluate("CV.surf={top:null,bottom:null}")

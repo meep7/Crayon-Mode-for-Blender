@@ -1,4 +1,4 @@
-CRAYON MODE (FOR BLENDER)  -  version 3.22
+CRAYON MODE (FOR BLENDER)  -  version 3.23
 A browser page that mirrors Blender live and lets you shape your model with sliders and your own tools. Blender 4.2 or newer (tested on 5.3).
 
 INSTALL (once)
@@ -50,6 +50,16 @@ BODY COMPOSITION (v3.2) - works on any model
 5. "Apply to mesh" bakes the result (only works if no other shape keys exist).
 Notes: tested in Blender 5.3 (headless and the page in a browser). Extreme settings can still fold a few
 triangles (arm/torso, mouth). Relief amplitudes are first guesses; edit them per group in the table.
+
+NEW IN 3.23: Canvas Draw face count (step 6)
+ - Faces, next to Build mesh: "Fewest triangles that match" (the default), "Fewest, joined into quads where they fit", or
+   "Every face as built". The first two run Shape Reduce's simplifier on the whole canvas mesh and keep the fewest faces that
+   stay within Detail of the built shape (Detail is a % of the canvas size; the page shows it in mm, 6 mm by default on a
+   2 m canvas). On a walled donut that is about 15,000 faces down to 4,300 at 0.3%, or 1,200 at 1%, still one closed solid.
+   Shape Reduce's own 10% floor is lowered to 1% for this.
+ - Quads come from joining pairs of those triangles where the pair is flat and well shaped (Tidy's quad join, 60 degrees);
+   expect about a third to half of the faces as quads. Looser joins give more quads but badly shaped ones.
+ - A reduced build takes a few seconds. A reduced canvas can still be rebuilt without "Replace my edits".
 
 NEW IN 3.22: Canvas Draw surfaces (step 5)
  - A Surfaces section under the walls: pick the top or the bottom and paint its height with Raise, Lower, Smooth and Erase
