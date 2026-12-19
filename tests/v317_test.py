@@ -62,7 +62,8 @@ retopo.op_cancel()
 page = open(os.path.join(REPO, "web", "index.html")).read()
 icons = set(re.findall(r"^ (\w+):\['", page, re.M))
 for t in core.TOOLS:
-    check(t in icons, "the %s card has its own icon" % t)
+    ic = core.TOOLS[t].get("icon") or t
+    check(ic in icons, "the %s card has an icon (%s)" % (t, ic))
 heads = re.findall(r"<h3([^>]*)>", page)
 check(all("data-i" in h for h in heads), "every panel heading has an icon (%d)" % len(heads))
 for k in re.findall(r'data-i="(\w+)"', page):

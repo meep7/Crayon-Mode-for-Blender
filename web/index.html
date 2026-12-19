@@ -431,7 +431,7 @@ function draw(){
     const L=new Float32Array(bones.length*6);bones.forEach((b,i)=>{L.set(b.h,i*6);L.set(b.t,i*6+3)});
     const bb=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,bb);gl.bufferData(gl.ARRAY_BUFFER,L,gl.STREAM_DRAW);gl.vertexAttribPointer(a,3,gl.FLOAT,false,0,0);
     gl.disable(gl.DEPTH_TEST);gl.uniform4f(gl.getUniformLocation(pLine,'col'),1,.62,.1,1);gl.drawArrays(gl.LINES,0,bones.length*2);gl.enable(gl.DEPTH_TEST);gl.deleteBuffer(bb)}
-  drawDetailMarks(M);
+  drawDetailMarks(M);drawWeightCopy(M);
 }
 window.onresize=draw;
 // ---------------- panels
@@ -515,7 +515,7 @@ function renderPose(p,ovBone,ovMode,wstats,names){
   $('bPlay').textContent=p.anim?('Playing  ('+p.fps+' fps)'):'Play';
   animFast=!!p.anim;
   document.querySelectorAll('#ovBtns button').forEach(b=>b.classList.toggle('on',b.dataset.ov===ovMode));
-  $('ovLegend').textContent={none:'',weights:'Weights of '+ovBone+': blue = 0, red = 1.',stretch:'Stretch: blue = fine, red = stretched or squashed by 40% or more.',problems:'Red = no weights, orange = more than 4 bones, yellow = weights do not add up to 1.',symmetry:'Symmetry: blue = has a partner at its mirror position, red = off by 2% of the height or more.'}[ovMode]||'';
+  $('ovLegend').textContent={none:'',weights:'Weights of '+ovBone+': blue = 0, red = 1.',stretch:'Stretch: blue = fine, red = stretched or squashed by 40% or more.',problems:'Red = no weights, orange = more than 4 bones, yellow = weights do not add up to 1.',symmetry:'Symmetry: blue = has a partner at its mirror position, red = off by 2% of the height or more.',weight_copy:'Weight copy: on the target, green = matched, orange = inpainted; on the body, red = where the matched points took their weights from.'}[ovMode]||'';
   ovOn=ovMode!=='none';
   $('wStats').textContent=wstats&&wstats.text?('Skin check: '+wstats.text):''}
 let ppend={};function sendPose(k,v){ppend[k]=v;if(sendPose.t)return;sendPose.t=setTimeout(async()=>{sendPose.t=null;const q=ppend;ppend={};for(const kk in q)await api('pose_bone',{bone:$('poseBone').value,i:IDX[kk],value:q[kk],mirror:$('poseMir').checked})},60)}
@@ -800,6 +800,16 @@ function drawDetailMarks(M){ // a small cross at each point (white) and each sug
   resetAttribs();gl.useProgram(pLine);gl.uniformMatrix4fv(gl.getUniformLocation(pLine,'mvp'),false,M);const a=gl.getAttribLocation(pLine,'p');
   const bb=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,bb);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(L),gl.STREAM_DRAW);gl.enableVertexAttribArray(a);gl.vertexAttribPointer(a,3,gl.FLOAT,false,0,0);
   gl.disable(gl.DEPTH_TEST);gl.uniform4f(gl.getUniformLocation(pLine,'col'),1,1,1,1);gl.drawArrays(gl.LINES,0,L.length/3);gl.enable(gl.DEPTH_TEST);gl.deleteBuffer(bb)}
+// ---------------- Weight copy preview: a cross at each target point, green = matched, orange = inpainted (drawn on top)
+let wcVer=-1,wcM=null,wcI=null;
+async function renderWC(w){const v=w?w.ver:-1;if(v===wcVer)return;wcVer=v;
+  if(!w||!w.on){wcM=wcI=null;draw();return}
+  const r=await fetch('/api/weight_copy.bin?t='+TOKEN,{headers:H});const A=new Float32Array(await r.arrayBuffer());
+  let lo=[Infinity,Infinity,Infinity],hi=[-Infinity,-Infinity,-Infinity];for(let i=0;i<A.length;i+=4)for(let j=0;j<3;j++){lo[j]=Math.min(lo[j],A[i+j]);hi[j]=Math.max(hi[j],A[i+j])}
+  const k=Math.max(0.002,Math.min(0.012,0.004*Math.hypot(hi[0]-lo[0],hi[1]-lo[1],hi[2]-lo[2])));const M=[],I=[];
+  for(let i=0;i<A.length;i+=4){const x=A[i],y=A[i+1],z=A[i+2];(A[i+3]>0.5?M:I).push(x-k,y,z,x+k,y,z,x,y-k,z,x,y+k,z,x,y,z-k,x,y,z+k)}
+  wcM=M;wcI=I;draw()}
+function drawWeightCopy(M){if(wcM&&wcM.length)drawLinesTop(M,wcM,[0.3,0.85,0.4,1]);if(wcI&&wcI.length)drawLinesTop(M,wcI,[1,0.6,0.15,1])}
 // ---------------- UV preview: a flat view of the UV map and the same colours on the mirror
 let uvStale=false,uvData=null,uvVer=-1,uvSrc='current',uvView={z:1,x:0,y:0},uv3dBuf=null,uv3dKey='';
 const uvReq=src=>{uvSrc=src;api('uv_preview',{source:src,color:$('uvColor').value})};
@@ -1069,7 +1079,7 @@ async function poll(){
   R('body shape',()=>renderSliders(s.sliders||[],s.groups||[],s.pivots||{}));R('tools',()=>renderTools(s.tools||[]));
   if(x.pose)R('pose tester',()=>renderPose(x.pose,s.overlay_bone,s.overlay,x.weights));R('overlay groups',()=>renderOvGroups(s.groups||[]));
   if(s.extra){R('body composition',()=>renderComp(x.comp,s.groups||[]));R('presets',()=>renderPresets(x.presets));R('tape measure',()=>renderMeasure(x.measure));
-    R('my poses',()=>renderPoselib(x.poselib));R('symmetry',()=>renderSym(x.symmetry,s.groups||[]));R('textures',()=>renderTexture(x.texture));R('rig bones',()=>renderRig(x.rigmap));R('canvas draw',()=>renderCanvas(x.canvas));R('detail map',()=>renderDetail(x.detail));R('shape reduce chart',()=>renderSR(x.sreduce));R('UV preview',()=>{renderUV(x.uv).catch(e=>termOnce('page','UV preview: '+e.message))});R('symmetry repair',()=>{const r=x.symrepair;$('symRep').textContent=r&&r.text?('Last check: '+r.text):''})}
+    R('my poses',()=>renderPoselib(x.poselib));R('symmetry',()=>renderSym(x.symmetry,s.groups||[]));R('textures',()=>renderTexture(x.texture));R('rig bones',()=>renderRig(x.rigmap));R('canvas draw',()=>renderCanvas(x.canvas));R('detail map',()=>renderDetail(x.detail));R('shape reduce chart',()=>renderSR(x.sreduce));R('UV preview',()=>{renderUV(x.uv).catch(e=>termOnce('page','UV preview: '+e.message))});R('weight copy',()=>{renderWC(x.weight_copy).catch(e=>termOnce('page','Weight copy preview: '+e.message))});R('symmetry repair',()=>{const r=x.symrepair;$('symRep').textContent=r&&r.text?('Last check: '+r.text):''})}
   pageBad.forEach(n=>{if(!bad.includes(n))pageBad.delete(n)});
   $('dot').className=s.status==='ok'?'ok':(s.loaded===false?'idle':'');
   {const lb=$('loadBtn'),want=s.suggest||'';lb.textContent=(s.loaded&&want&&want===s.target)?'Reload':('Load'+(want?' '+want:''));
