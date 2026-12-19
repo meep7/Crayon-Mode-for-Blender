@@ -1,4 +1,4 @@
-CRAYON MODE (FOR BLENDER)  -  version 3.20
+CRAYON MODE (FOR BLENDER)  -  version 3.21
 A browser page that mirrors Blender live and lets you shape your model with sliders and your own tools. Blender 4.2 or newer (tested on 5.3).
 
 INSTALL (once)
@@ -50,6 +50,14 @@ BODY COMPOSITION (v3.2) - works on any model
 5. "Apply to mesh" bakes the result (only works if no other shape keys exist).
 Notes: tested in Blender 5.3 (headless and the page in a browser). Extreme settings can still fold a few
 triangles (arm/torso, mouth). Relief amplitudes are first guesses; edit them per group in the table.
+
+NEW IN 3.21: Canvas Draw, Cut by border and a strip for each hole (steps 2 and 4)
+ - Cut by border: select a piece, press Cut by border, then click the shape to cut along. The piece shows in two halves,
+   green inside that shape and orange outside; click the half to keep and the other is deleted. A pencil line cuts by what
+   it encloses. A cut shape becomes a Cut piece (it can still be moved, not resized); a cut fill stops following outlines.
+   Undo brings the whole piece back.
+ - A strip for each hole: the Outline picker under the cube now lists the outer wall and the wall round each hole. A hole's
+   strip has its own heights; wherever it isn't drawn it copies the outer wall at the same point round.
 
 NEW IN 3.20: Canvas Draw walls (step 3)
  - A cube picker under the canvas: drag it to turn it, click a face to pick that side. A side is the part of the outline
