@@ -161,6 +161,19 @@ table.meas td.d{color:#8d94a5;text-align:right;width:56px}
 <canvas id="cvCanvas" width="512" height="512" style="width:100%;max-width:340px;height:auto;aspect-ratio:1/1;background:#0f1117;border-radius:6px;touch-action:none;cursor:crosshair"></canvas>
 <div class="hint" id="cvInfo"></div>
 <div id="cvPieces"></div>
+<div id="cvWalls">
+<div class="hint" style="margin-top:8px"><b>Walls.</b> Turn the cube by dragging it; click a face to pick that side. A side is the part of the outline facing that way. Picking any side gives the shape walls: draw their height on the strip below (left to right is round the outline from the marked start). Undrawn parts stay at the flat height.</div>
+<div style="display:flex;gap:10px;align-items:flex-start;margin:6px 0">
+<canvas id="cvCube" width="300" height="300" style="width:130px;height:130px;background:#0f1117;border-radius:6px;cursor:grab;touch-action:none"></canvas>
+<div style="flex:1;min-width:0">
+<div class="row"><label style="flex:0 0 96px">Flat height (m)</label><input type="number" id="cvFlat" value="0.3" min="0" max="1000" step="0.05" style="flex:1;min-width:0"></div>
+<div class="row"><label style="flex:0 0 96px">Strip top (m)</label><input type="number" id="cvTop" value="1" min="0.001" max="1000" step="0.1" style="flex:1;min-width:0"></div>
+<div class="row" id="cvLoopRow" style="display:none"><label style="flex:0 0 96px">Outline</label><select id="cvLoop" style="flex:1;min-width:0"></select></div>
+<div class="hint" id="cvSides"></div>
+</div></div>
+<canvas id="cvStrip" width="1024" height="320" style="width:100%;height:auto;aspect-ratio:1024/320;background:#0f1117;border-radius:6px;touch-action:none;cursor:crosshair"></canvas>
+<div class="btns"><button id="cvStripClear">Reset picked sides to the flat height</button></div>
+</div>
 <div class="btns"><button id="cvUndo">Undo</button><button id="cvClear">Clear</button><button id="cvBuild" class="primary">Build mesh</button><label style="flex:1;align-self:center;font-size:12px"><input type="checkbox" id="cvReplace"> Replace my edits</label></div>
 <div class="row"><label>Load a canvas</label><select id="cvLoad" style="flex:1"></select><button id="cvLoadBtn">Load</button></div>
 <h3 data-i="detail">Detail map</h3>
@@ -940,7 +953,7 @@ function cvBox(p){
   if(p.kind==='circle'||p.kind==='tri'||p.kind==='rect')return[Math.min(p.x0,p.x1),Math.min(p.y0,p.y1),Math.max(p.x0,p.x1),Math.max(p.y0,p.y1)];
   if(p.kind==='stroke'){let b=[1e9,1e9,-1e9,-1e9];for(const t of p.pts)b=[Math.min(b[0],t[0]),Math.min(b[1],t[1]),Math.max(b[2],t[0]),Math.max(b[3],t[1])];const h=p.w/2;return[b[0]-h,b[1]-h,b[2]+h,b[3]+h]}
   const R=CV.res;let b=[R,R,0,0];for(let i=0;i<p.mask.length;i++)if(p.mask[i]){const x=i%R,y=(i/R)|0;b=[Math.min(b[0],x),Math.min(b[1],y),Math.max(b[2],x+1),Math.max(b[3],y+1)]}return b}
-function cvSnap(){return{next:CV.next,pieces:CV.pieces.map(p=>{const q=Object.assign({},p);delete q._m;if(p.mask)q.mask=p.mask.slice();if(p.pts)q.pts=p.pts.map(t=>t.slice());return q})}}
+function cvSnap(){return{next:CV.next,walls:CV.walls?JSON.parse(JSON.stringify(CV.walls)):null,pieces:CV.pieces.map(p=>{const q=Object.assign({},p);delete q._m;if(p.mask)q.mask=p.mask.slice();if(p.pts)q.pts=p.pts.map(t=>t.slice());return q})}}
 function cvPush(){CV.undo.push(cvSnap());if(CV.undo.length>60)CV.undo.shift()}
 function cvDraw(){
   const R=CV.res,img=cvOX.createImageData(R,R),d=img.data,lines=cvLines();cvRefill(lines);const solid=cvSolid();
@@ -951,7 +964,8 @@ function cvDraw(){
   cvX.imageSmoothingEnabled=false;cvX.drawImage(cvOff,0,0,cvC.width,cvC.height);
   const p=CV.pieces.find(q=>q.id===CV.sel);
   if(p){const b=cvBox(p);cvX.strokeStyle='#ffd479';cvX.setLineDash([5,4]);cvX.strokeRect(b[0]*S,b[1]*S,(b[2]-b[0])*S,(b[3]-b[1])*S);cvX.setLineDash([]);
-    if(p.x0!==undefined){cvX.fillStyle='#ffd479';for(const[x,y]of[[b[0],b[1]],[b[2],b[1]],[b[0],b[3]],[b[2],b[3]]])cvX.fillRect(x*S-4,y*S-4,8,8)}}}
+    if(p.x0!==undefined){cvX.fillStyle='#ffd479';for(const[x,y]of[[b[0],b[1]],[b[2],b[1]],[b[0],b[3]],[b[2],b[3]]])cvX.fillRect(x*S-4,y*S-4,8,8)}}
+  if(typeof cvOutlineOverlay==='function')cvOutlineOverlay()}
 function cvList(){
   const el=$('cvPieces');el.innerHTML='';
   CV.pieces.forEach(p=>{const r=document.createElement('div');r.className='row';r.style.background=p.id===CV.sel?'#262a38':'';
@@ -961,7 +975,7 @@ function cvList(){
     const del=document.createElement('button');del.textContent='Delete';del.style.flex='0 0 auto';del.onclick=()=>{cvPush();CV.pieces=CV.pieces.filter(q=>q!==p);if(CV.sel===p.id)CV.sel=null;cvRedraw()};
     r.append(n,k,del);el.appendChild(r)});
   if(!CV.pieces.length)el.innerHTML='<div class="hint">No pieces yet.</div>'}
-function cvRedraw(){cvDraw();cvList()}
+function cvRedraw(){cvDraw();cvList();if(typeof cvAskOutline==='function')cvAskOutline()}
 function cvAt(e){const r=cvC.getBoundingClientRect();return[Math.max(0,Math.min(CV.res-.01,(e.clientX-r.left)/r.width*CV.res)),Math.max(0,Math.min(CV.res-.01,(e.clientY-r.top)/r.height*CV.res))]}
 function cvAdd(kind,extra){const n=CV.pieces.filter(p=>p.kind===kind).length+1;const p=Object.assign({id:CV.next++,kind,name:CV_KIND[kind]+' '+n,w:+$('cvBrush').value},extra);CV.pieces.push(p);return p}
 function cvFlood(ok,start){const R=CV.res,out=new Uint8Array(R*R),st=[start];let edge=false;out[start]=1;
@@ -1027,7 +1041,7 @@ cvC.addEventListener('pointerup',()=>{const D=CV.drag;CV.drag=null;if(!D)return;
 document.querySelectorAll('#cvTools button').forEach(b=>b.onclick=()=>{CV.tool=b.dataset.t;document.querySelectorAll('#cvTools button').forEach(c=>c.classList.toggle('on',c===b));
   cvC.style.cursor=CV.tool==='select'?'default':'crosshair';cvInfo()});
 $('cvBrush').oninput=()=>{$('cvBrushV').textContent=$('cvBrush').value;const p=CV.pieces.find(q=>q.id===CV.sel);if(p&&p.kind!=='fill'){p.w=+$('cvBrush').value;delete p._m;cvDraw()}};
-$('cvUndo').onclick=()=>{const s=CV.undo.pop();if(!s){cvInfo('Nothing to undo.');return}CV.pieces=s.pieces;CV.next=s.next;if(!CV.pieces.some(p=>p.id===CV.sel))CV.sel=null;cvRedraw()};
+$('cvUndo').onclick=()=>{const s=CV.undo.pop();if(!s){cvInfo('Nothing to undo.');return}CV.pieces=s.pieces;CV.next=s.next;if(s.walls){CV.walls=s.walls;$('cvFlat').value=CV.walls.flat;$('cvTop').value=CV.walls.top}cvWallsDraw();if(!CV.pieces.some(p=>p.id===CV.sel))CV.sel=null;cvRedraw()};
 $('cvClear').onclick=()=>{if(!CV.pieces.length)return;cvPush();CV.pieces=[];CV.sel=null;cvInfo('Cleared. Undo brings it back.');cvRedraw()};
 function cvRle(m){const o=[];let v=0,n=0;for(let i=0;i<m.length;i++){if(m[i]!==v){o.push(n);v=m[i];n=0}n++}o.push(n);return o}
 function cvUnrle(r,len){const m=new Uint8Array(len);let i=0,v=0;for(const n of r){if(v)m.fill(1,i,i+n);i+=n;v^=1}return m}
@@ -1038,7 +1052,8 @@ function cvSave(){return CV.pieces.map(p=>{const q={id:p.id,kind:p.kind,name:p.n
 $('cvBuild').onclick=async()=>{
   const solid=cvSolid();if(!solid.some(v=>v)){cvInfo('Nothing is filled yet: draw a closed outline and use Fill Space inside it.');return}
   const j=await api('canvas_build',{name:$('cvName').value.trim()||'Canvas',plane:$('cvPlane').value,size:+$('cvSize').value||2,res:CV.res,
-    solid:await cvDeflate64(solid),pieces:cvSave(),replace_edits:$('cvReplace').checked});
+    solid:await cvDeflate64(solid),pieces:cvSave(),replace_edits:$('cvReplace').checked,
+    walls:{on:cvWallsOn(),sides:CV.walls.sides,flat:+CV.walls.flat,top:+CV.walls.top,strips:CV.walls.strips}});
   if(j.ok)cvInfo(j.message)};
 $('cvLoadBtn').onclick=async()=>{const name=$('cvLoad').value;if(!name)return;
   const r=await fetch('/api/cmd?t='+TOKEN,{method:'POST',headers:{'X-Token':TOKEN,'Content-Type':'application/json'},body:JSON.stringify({op:'canvas_get',name})});
@@ -1047,13 +1062,102 @@ $('cvLoadBtn').onclick=async()=>{const name=$('cvLoad').value;if(!name)return;
   const d=JSON.parse(j.message);cvPush();CV.res=d.res||256;cvOff.width=cvOff.height=CV.res;
   CV.pieces=(d.pieces||[]).map(q=>{const p=Object.assign({},q);if(q.kind==='fill'){p.mask=cvUnrle(q.rle,CV.res*CV.res);delete p.rle}return p});
   CV.next=CV.pieces.reduce((a,p)=>Math.max(a,p.id+1),1);CV.sel=null;
-  $('cvName').value=d.name;$('cvPlane').value=d.plane;$('cvSize').value=d.size;cvInfo('Loaded '+d.name+'.');cvRedraw()};
+  $('cvName').value=d.name;$('cvPlane').value=d.plane;$('cvSize').value=d.size;
+  CV.walls=Object.assign({sides:{},strips:{},flat:0.3,top:1},d.walls||{});delete CV.walls.on;$('cvFlat').value=CV.walls.flat;$('cvTop').value=CV.walls.top;CV.loop=0;cvInfo('Loaded '+d.name+'.');cvRedraw()};
+// ---- Walls: the cube picker and the wall strip (Canvas Draw step 3). Blender traces the outlines (canvas_outline) so the page and
+// the build agree on where each outline starts and which way it runs. A strip is STRIP_N heights round one outer outline, as a
+// fraction of "Strip top" (null = not drawn: the flat height). Holes copy their outer outline's strip until step 4.
+const STRIP_N=512,SIDES=['right','left','back','front','top','bottom'];
+CV.walls={sides:{},strips:{},flat:0.3,top:1};CV.out=null;CV.loop=0;
+const SIDE_NAME={right:'Right',left:'Left',back:'Back',front:'Front',top:'Top',bottom:'Bottom'};
+function cvWallsOn(){return['right','left','back','front'].some(k=>CV.walls.sides[k])}
+// outline samples: STRIP_N points evenly round an outer outline, each with the side its outward normal faces
+function cvSamples(pts){
+  const q=pts.concat([pts[0]]),cum=[0];for(let i=1;i<q.length;i++)cum.push(cum[i-1]+Math.hypot(q[i][0]-q[i-1][0],q[i][1]-q[i-1][1]));
+  const L=cum[cum.length-1],out=[];let k=0;
+  for(let i=0;i<STRIP_N;i++){const t=i*L/STRIP_N;while(k<cum.length-2&&cum[k+1]<t)k++;const f=(t-cum[k])/Math.max(1e-9,cum[k+1]-cum[k]);
+    out.push([q[k][0]+(q[k+1][0]-q[k][0])*f,q[k][1]+(q[k+1][1]-q[k][1])*f])}
+  const solid=cvSolid(),R=CV.res,inside=(x,y)=>{const u=x|0,v=y|0;return u>=0&&v>=0&&u<R&&v<R&&solid[v*R+u]===1};
+  return out.map((p,i)=>{const a=out[(i+STRIP_N-3)%STRIP_N],b=out[(i+3)%STRIP_N];let dx=b[0]-a[0],dy=b[1]-a[1];const l=Math.hypot(dx,dy)||1;
+    let nx=-dy/l,ny=dx/l;if(inside(p[0]+nx*1.5,p[1]+ny*1.5)&&!inside(p[0]-nx*1.5,p[1]-ny*1.5)){nx=-nx;ny=-ny}
+    const side=Math.abs(nx)>=Math.abs(ny)?(nx>0?'right':'left'):(ny>0?'front':'back');return{x:p[0],y:p[1],side}}).map((q,i,all)=>{
+      // near a diagonal the side would flicker between two neighbours: take the most common side in a short window instead
+      const n={};for(let d=-10;d<=10;d++){const k=all[(i+d+STRIP_N)%STRIP_N].side;n[k]=(n[k]||0)+1}
+      q.side=Object.keys(n).reduce((a,b)=>n[b]>n[a]?b:a);return q})}
+let cvOutTimer=null,cvOutKey='';
+function cvAskOutline(){clearTimeout(cvOutTimer);cvOutTimer=setTimeout(async()=>{
+  const solid=cvSolid();if(!solid.some(v=>v)){CV.out=null;cvOutKey='';cvWallsDraw();cvDraw();return}
+  const b=await cvDeflate64(solid);if(b===cvOutKey)return;cvOutKey=b;
+  try{const r=await fetch('/api/cmd?t='+TOKEN,{method:'POST',headers:{'X-Token':TOKEN,'Content-Type':'application/json'},body:JSON.stringify({op:'canvas_outline',res:CV.res,solid:b})});
+    const j=await r.json();if(!j.ok)return;const d=JSON.parse(j.message);
+    CV.out={outers:d.outers.map(cvSamples),holes:d.holes};if(CV.loop>=CV.out.outers.length)CV.loop=0}catch(e){return}
+  const sel=$('cvLoop');sel.innerHTML='';CV.out.outers.forEach((_,i)=>{const o=document.createElement('option');o.value=i;o.textContent='Outline '+(i+1)+' of '+CV.out.outers.length;sel.appendChild(o)});
+  sel.value=CV.loop;$('cvLoopRow').style.display=CV.out.outers.length>1?'':'none';cvWallsDraw();cvDraw()},250)}
+// the cube: x = right, y = back (up the canvas), z = out of the canvas (top)
+const CUBE={yaw:-0.6,pitch:0.95,drag:null};
+const CUBE_F={top:[[0,0,1],[[-1,-1,1],[1,-1,1],[1,1,1],[-1,1,1]]],bottom:[[0,0,-1],[[-1,1,-1],[1,1,-1],[1,-1,-1],[-1,-1,-1]]],
+  right:[[1,0,0],[[1,-1,-1],[1,1,-1],[1,1,1],[1,-1,1]]],left:[[-1,0,0],[[-1,1,-1],[-1,-1,-1],[-1,-1,1],[-1,1,1]]],
+  back:[[0,1,0],[[1,1,-1],[-1,1,-1],[-1,1,1],[1,1,1]]],front:[[0,-1,0],[[-1,-1,-1],[1,-1,-1],[1,-1,1],[-1,-1,1]]]};
+function cubeRot(v){const cy=Math.cos(CUBE.yaw),sy=Math.sin(CUBE.yaw),cp=Math.cos(CUBE.pitch),sp=Math.sin(CUBE.pitch);
+  const x=v[0]*cy-v[1]*sy,y=v[0]*sy+v[1]*cy,z=v[2];return[x,y*cp-z*sp,y*sp+z*cp]}   // view: x right, y into the screen, z up
+function cubeFaces(){const c=$('cvCube'),S=c.width*0.27,cx=c.width/2,cy=c.height/2;
+  return Object.entries(CUBE_F).map(([k,[n,vs]])=>{const rn=cubeRot(n);const pts=vs.map(v=>{const r=cubeRot(v);return[cx+r[0]*S,cy-r[2]*S,r[1]]});
+    return{k,vis:rn[1]<-0.02,depth:pts.reduce((a,p)=>a+p[2],0)/4,pts}}).filter(f=>f.vis).sort((a,b)=>b.depth-a.depth)}
+function cvCubeDraw(){const c=$('cvCube'),x=c.getContext('2d');x.clearRect(0,0,c.width,c.height);
+  for(const f of cubeFaces()){x.beginPath();f.pts.forEach((p,i)=>i?x.lineTo(p[0],p[1]):x.moveTo(p[0],p[1]));x.closePath();
+    const on=CV.walls.sides[f.k];x.fillStyle=on?(f.k==='top'||f.k==='bottom'?'#5a4a8a':'#3b5bdb'):'#232836';x.fill();x.strokeStyle='#8890a0';x.lineWidth=2;x.stroke();
+    const m=f.pts.reduce((a,p)=>[a[0]+p[0]/4,a[1]+p[1]/4],[0,0]);x.fillStyle=on?'#fff':'#b9c0cd';x.font='bold 26px sans-serif';x.textAlign='center';x.textBaseline='middle';x.fillText(SIDE_NAME[f.k],m[0],m[1])}}
+function cubePick(px,py){for(const f of cubeFaces().reverse()){let inside=false;const P=f.pts;
+  for(let i=0,j=P.length-1;i<P.length;j=i++)if((P[i][1]>py)!==(P[j][1]>py)&&px<(P[j][0]-P[i][0])*(py-P[i][1])/(P[j][1]-P[i][1])+P[i][0])inside=!inside;
+  if(inside)return f.k}return null}
+function cvToggleSide(k){cvPush();CV.walls.sides[k]=!CV.walls.sides[k];
+  if((k==='top'||k==='bottom')&&CV.walls.sides[k])cvInfo('Top and bottom surfaces come in a later step; for now the top slopes straight between the walls.');
+  cvWallsDraw();cvDraw()}
+{const c=$('cvCube');
+  c.addEventListener('pointerdown',e=>{c.setPointerCapture(e.pointerId);CUBE.drag={x:e.clientX,y:e.clientY,yaw:CUBE.yaw,pitch:CUBE.pitch,moved:false};c.style.cursor='grabbing'});
+  c.addEventListener('pointermove',e=>{const D=CUBE.drag;if(!D)return;const dx=e.clientX-D.x,dy=e.clientY-D.y;if(Math.hypot(dx,dy)>3)D.moved=true;
+    if(D.moved){CUBE.yaw=D.yaw+dx*0.02;CUBE.pitch=Math.max(-1.5,Math.min(1.5,D.pitch+dy*0.02));cvCubeDraw()}});
+  c.addEventListener('pointerup',e=>{const D=CUBE.drag;CUBE.drag=null;c.style.cursor='grab';if(!D||D.moved)return;
+    const r=c.getBoundingClientRect(),k=cubePick((e.clientX-r.left)/r.width*c.width,(e.clientY-r.top)/r.height*c.height);if(k)cvToggleSide(k)})}
+// the strip
+function cvStripArr(){const k=String(CV.loop);if(!CV.walls.strips[k])CV.walls.strips[k]=new Array(STRIP_N).fill(null);return CV.walls.strips[k]}
+function cvWallsDraw(){
+  cvCubeDraw();const W=CV.walls,on=cvWallsOn();
+  $('cvSides').textContent=on?'Walls on: '+['right','left','back','front'].filter(k=>W.sides[k]).map(k=>SIDE_NAME[k]).join(', ')+' picked.':'Pick a side on the cube to give the shape walls.';
+  const c=$('cvStrip'),x=c.getContext('2d'),w=c.width,h=c.height-40;x.clearRect(0,0,c.width,c.height);
+  const smp=CV.out&&CV.out.outers[CV.loop];
+  if(!smp){x.fillStyle='#6b7280';x.font='24px sans-serif';x.textAlign='center';x.fillText('Fill a shape first: its outline appears here as a strip.',w/2,h/2);return}
+  const arr=W.strips[String(CV.loop)]||[],cw=w/STRIP_N,top=+W.top||1,flatF=Math.min(1,(+W.flat||0)/top);
+  for(let i=0;i<STRIP_N;i++){const pick=W.sides[smp[i].side];x.fillStyle=pick?'#161a24':'#0b0d12';x.fillRect(i*cw,0,cw+1,h);
+    const v=arr[i];const hv=v==null?flatF:v;x.fillStyle=v==null?(pick?'#3a4256':'#22262f'):(pick?'#4c6ef5':'#2b3a73');x.fillRect(i*cw,h-hv*h,cw+1,hv*h)}
+  x.strokeStyle='#8890a0';x.setLineDash([8,6]);x.beginPath();x.moveTo(0,h-flatF*h);x.lineTo(w,h-flatF*h);x.stroke();x.setLineDash([]);
+  x.font='bold 28px sans-serif';x.textBaseline='top';let s0=0;
+  for(let i=1;i<=STRIP_N;i++)if(i===STRIP_N||smp[i].side!==smp[s0].side){const pick=W.sides[smp[s0].side];x.fillStyle=pick?'#ffd479':'#6b7280';x.textAlign='center';
+    if((i-s0)*cw>70)x.fillText(SIDE_NAME[smp[s0].side],(s0+i)/2*cw,h+6);x.fillStyle='#2a2f3d';x.fillRect(i*cw-1,0,2,h);s0=i}
+  x.fillStyle='#ffd479';x.textAlign='left';x.fillText('start',6,6);x.fillStyle='#9aa3b5';x.textAlign='right';x.fillText(top+' m',w-6,6)}
+{const c=$('cvStrip');let last=null,pushed=false;
+  const at=e=>{const r=c.getBoundingClientRect(),h=(c.height-40)/c.height*r.height;return[Math.max(0,Math.min(STRIP_N-1,Math.floor((e.clientX-r.left)/r.width*STRIP_N))),Math.max(0,Math.min(1,1-(e.clientY-r.top)/h))]};
+  const put=(a,b)=>{const smp=CV.out&&CV.out.outers[CV.loop];if(!smp)return;const arr=cvStripArr(),n=Math.abs(b[0]-a[0]);
+    for(let s=0;s<=n;s++){const i=a[0]+Math.sign(b[0]-a[0])*s,v=n?a[1]+(b[1]-a[1])*s/n:b[1];if(CV.walls.sides[smp[i].side])arr[i]=Math.round(v*1000)/1000}};
+  c.addEventListener('pointerdown',e=>{const smp=CV.out&&CV.out.outers[CV.loop];if(!smp)return;if(!cvWallsOn()){cvInfo('Pick a side on the cube first.');return}
+    c.setPointerCapture(e.pointerId);cvPush();pushed=true;last=at(e);put(last,last);cvWallsDraw()});
+  c.addEventListener('pointermove',e=>{if(!last)return;const p=at(e);put(last,p);last=p;cvWallsDraw()});
+  c.addEventListener('pointerup',()=>{last=null;pushed=false})}
+$('cvStripClear').onclick=()=>{const smp=CV.out&&CV.out.outers[CV.loop];if(!smp)return;cvPush();const a=cvStripArr();smp.forEach((p,i)=>{if(CV.walls.sides[p.side])a[i]=null});cvWallsDraw()};
+$('cvFlat').onchange=()=>{CV.walls.flat=Math.max(0,+$('cvFlat').value||0);cvWallsDraw()};
+$('cvTop').onchange=()=>{CV.walls.top=Math.max(0.001,+$('cvTop').value||1);cvWallsDraw()};
+$('cvLoop').onchange=()=>{CV.loop=+$('cvLoop').value;cvWallsDraw();cvDraw()};
+function cvOutlineOverlay(){const smp=CV.out&&CV.out.outers[CV.loop];if(!smp||!cvWallsOn())return;const S=cvC.width/CV.res;
+  for(let i=0;i<STRIP_N;i++){const p=smp[i],q=smp[(i+1)%STRIP_N];cvX.strokeStyle=CV.walls.sides[p.side]?'#ffd479':'#5b6275';cvX.lineWidth=3;
+    cvX.beginPath();cvX.moveTo(p.x*S,p.y*S);cvX.lineTo(q.x*S,q.y*S);cvX.stroke()}
+  const a=smp[0],b=smp[6];cvX.fillStyle='#ffd479';cvX.beginPath();cvX.arc(a.x*S,a.y*S,7,0,7);cvX.fill();
+  const dx=b.x-a.x,dy=b.y-a.y,l=Math.hypot(dx,dy)||1;cvX.strokeStyle='#ffd479';cvX.lineWidth=3;cvX.beginPath();cvX.moveTo(a.x*S,a.y*S);cvX.lineTo((a.x+dx/l*14)*S,(a.y+dy/l*14)*S);cvX.stroke()}
 function renderCanvas(st){if(!st)return;const names=(st.names||[]).join('\n');if(names===CV.names)return;CV.names=names;
   const sel=$('cvLoad'),keep=sel.value;sel.innerHTML='';
   if(!st.names.length){const o=document.createElement('option');o.value='';o.textContent='(none built yet)';sel.appendChild(o)}
   for(const n of st.names){const o=document.createElement('option');o.value=n;o.textContent=n;sel.appendChild(o)}
   if(st.names.includes(keep))sel.value=keep}
-cvInfo();cvRedraw();
+cvInfo();cvRedraw();cvWallsDraw();
 async function poll(){
   const t0=performance.now();let s=null,r=null;
   try{

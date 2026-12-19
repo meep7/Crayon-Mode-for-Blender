@@ -212,6 +212,116 @@ def mesh_sig(me):
     return "%d:%d:%d" % (len(me.vertices), len(me.polygons), zlib.crc32(co.tobytes()))
 
 
+# ------------------------------------------------------------------ outlines for the page, and walls
+
+STRIP_N = 512           # samples along a wall strip, from its start round the loop
+
+
+def canonical(loops):
+    """the traced outlines in a fixed order with fixed starts, shared by the page and the build: outer outlines first (by their
+    leftmost point), each starting at its leftmost point (topmost of those) and running the way trace() runs it; then holes, each
+    tagged with the outer outline that contains it."""
+    out = []
+    for lp in loops:
+        p = np.asarray(lp, dtype=float)
+        k = int(np.lexsort((p[:, 1], p[:, 0]))[0])
+        p = np.roll(p, -k, axis=0)
+        out.append({"pts": p, "outer": signed_area(p) < 0})
+    outers = sorted([o for o in out if o["outer"]], key=lambda o: (o["pts"][0][0], o["pts"][0][1]))
+    holes = [o for o in out if not o["outer"]]
+    for h in holes:
+        h["in"] = next((i for i, o in enumerate(outers) if _inside(h["pts"][0], o["pts"])), 0)
+    return outers, holes
+
+
+def _inside(pt, poly):
+    x, y = pt
+    xs, ys = poly[:, 0], poly[:, 1]
+    x2, y2 = np.roll(xs, -1), np.roll(ys, -1)
+    hit = ((ys > y) != (y2 > y)) & (x < (x2 - xs) * (y - ys) / np.where(y2 - ys == 0, 1e-12, y2 - ys) + xs)
+    return bool(np.count_nonzero(hit) % 2)
+
+
+def resample(pts, n):
+    """n points evenly spaced along a closed loop, and the loop's length"""
+    q = np.vstack([pts, pts[:1]])
+    seg = np.hypot(*np.diff(q, axis=0).T)
+    cum = np.concatenate([[0.0], np.cumsum(seg)])
+    L = cum[-1]
+    t = np.arange(n) * (L / n)
+    x = np.interp(t, cum, q[:, 0])
+    y = np.interp(t, cum, q[:, 1])
+    return np.stack([x, y], 1), L
+
+
+def op_outline(p):
+    """the canvas's outlines for the page (JSON): each outer outline as points from its start round the loop, and its holes"""
+    res = int(p.get("res", 256))
+    mask = decode_mask(p.get("solid", ""), res)
+    loops = [simplify(lp, 0.5) for lp in trace(mask)]
+    loops = [lp for lp in loops if len(lp) >= 3 and abs(signed_area(lp)) >= 1.0]
+    outers, holes = canonical(loops)
+    return json.dumps({"outers": [np.round(o["pts"], 2).tolist() for o in outers],
+                       "holes": [{"pts": np.round(h["pts"], 2).tolist(), "in": h["in"]} for h in holes]})
+
+
+def strip_height(strip, frac, flat):
+    """the wall height at a fraction round the loop: the drawn strip (None = not drawn: the flat height), linear between samples"""
+    if not strip:
+        return flat
+    n = len(strip)
+    x = (frac % 1.0) * n
+    i = int(x) % n
+    j = (i + 1) % n
+    a = strip[i] if strip[i] is not None else flat
+    b = strip[j] if strip[j] is not None else flat
+    return a + (b - a) * (x - int(x))
+
+
+def build_walls(me, loops, res, size, plane, walls):
+    """a closed solid: the flat outline at the bottom, walls up to each point's height, and a top that slopes straight between
+    them. Outer outlines take their strip's heights; a hole has no strip of its own yet, so it copies its outer outline's strip,
+    stretched to its length (as the design says for an undrawn hole strip)."""
+    outers, holes = canonical(loops)
+    flat = float(walls.get("flat", 0.3))
+    top = float(walls.get("top", 1.0))
+    strips = walls.get("strips") or {}
+    eps = 0.001
+    nrm = {"top": (0, 0, 1), "front": (0, -1, 0), "side": (1, 0, 0)}[plane]
+    bm = bmesh.new()
+    bottom_edges = []
+    rings = []
+    for idx, lp in enumerate(outers + holes):
+        outer = idx < len(outers)
+        owner = idx if outer else lp["in"]
+        strip = strips.get(str(owner))
+        _, L = resample(lp["pts"], 8)
+        n = max(32, min(2048, int(L * res / 256 * 1.5)))
+        pts, _ = resample(lp["pts"], n)
+        co = to_world(pts, res, size, plane)
+        hs = [max(eps, (strip_height(strip, i / n, flat / top) * top) if strip else flat) for i in range(n)]
+        lo = [bm.verts.new(tuple(c)) for c in co]
+        hi = [bm.verts.new(tuple(c + np.asarray(nrm) * h)) for c, h in zip(co, hs)]
+        for i in range(n):
+            j = (i + 1) % n
+            bottom_edges.append(bm.edges.new((lo[i], lo[j])))
+            bm.faces.new((lo[i], lo[j], hi[j], hi[i]))
+        rings.append((lo, hi))
+    made = bmesh.ops.triangle_fill(bm, use_beauty=True, use_dissolve=False, edges=bottom_edges)
+    lo2hi = {}
+    for lo, hi in rings:
+        for a, b in zip(lo, hi):
+            lo2hi[a] = b
+    for f in [g for g in made["geom"] if isinstance(g, bmesh.types.BMFace)]:
+        bm.faces.new([lo2hi[v] for v in reversed(f.verts)])
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
+    n = len(bm.faces)
+    bm.to_mesh(me)
+    bm.free()
+    me.update()
+    return n, len(outers), len(holes)
+
+
 def canvas_objects():
     return [o for o in bpy.data.objects if o.type == "MESH" and PROP in o.keys()]
 
@@ -244,15 +354,27 @@ def op_build(p):
         me = bpy.data.meshes.new(name)
         ob = bpy.data.objects.new(name, me)
         bpy.context.scene.collection.objects.link(ob)
-    n, outer, holes = build_mesh(ob.data, loops, res, size, plane)
+    walls = p.get("walls") or {}
+    use_walls = bool(walls.get("on"))
+    if use_walls:
+        top = float(walls.get("top", 1.0))
+        flat = float(walls.get("flat", 0.3))
+        if not (0.001 <= top <= 1000 and 0 <= flat <= 1000):
+            raise RuntimeError("wall heights must be 0 to 1000 m (the strip's top above 0)")
+        raw = [simplify(lp, 0.5) for lp in trace(mask)]
+        raw = [lp for lp in raw if len(lp) >= 3 and abs(signed_area(lp)) >= 1.0]
+        n, outer, holes = build_walls(ob.data, raw, res, size, plane, walls)
+    else:
+        n, outer, holes = build_mesh(ob.data, loops, res, size, plane)
     ob[SIG] = mesh_sig(ob.data)
     if n == 0:
         raise RuntimeError("the filled area is too thin to make faces")
-    ob[PROP] = json.dumps({"version": 1, "name": name, "plane": plane, "size": size, "res": res,
-                           "pieces": p.get("pieces", [])})
-    return "built %r on the %s plane: %d outline%s%s, %d triangles, %.2f m across" % (
+    ob[PROP] = json.dumps({"version": 2, "name": name, "plane": plane, "size": size, "res": res,
+                           "pieces": p.get("pieces", []), "walls": walls})
+    return "built %r on the %s plane: %d outline%s%s, %d %s, %.2f m across%s" % (
         name, plane, outer, "" if outer == 1 else "s",
-        (" with %d hole%s" % (holes, "" if holes == 1 else "s")) if holes else "", n, size)
+        (" with %d hole%s" % (holes, "" if holes == 1 else "s")) if holes else "", n, "faces" if use_walls else "triangles", size,
+        (", with walls (flat parts %.2f m)" % float(walls.get("flat", 0.3))) if use_walls else "")
 
 
 def op_get(p):
@@ -267,8 +389,9 @@ def _state():
     return {"names": sorted(o.name for o in canvas_objects())}
 
 
-OPS.update({"canvas_build": op_build, "canvas_get": op_get})
+OPS.update({"canvas_build": op_build, "canvas_get": op_get, "canvas_outline": op_outline})
 EXTRA_STATE["canvas"] = _state
-core.NEEDS_NO_MESH.update({"canvas_build", "canvas_get"})
-core.NO_UNDO.add("canvas_get")
+core.NEEDS_NO_MESH.update({"canvas_build", "canvas_get", "canvas_outline"})
+core.NO_UNDO.update({"canvas_get", "canvas_outline"})
+core.QUIET_OPS.add("canvas_outline")         # the page asks for it after each change to the drawing
 core.SLOW_OPS["canvas_build"] = "Building the canvas"

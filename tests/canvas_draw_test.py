@@ -109,6 +109,46 @@ core.set_mode(bpy.data.objects["ring"], "EDIT")
 cd.op_build({"name": "ring", "plane": "front", "size": 2.0, "res": res, "solid": b64(ring)})
 r2 = bpy.data.objects["ring"]
 check(r2.mode == "OBJECT" and all(abs(v.co.y) < 1e-6 for v in r2.data.vertices), "a canvas in Edit Mode is rebuilt from Object Mode, and the rebuild stays")
+# walls (step 3): a closed solid; drawn heights; undrawn parts at the flat height; holes copy the outer strip
+import bmesh  # noqa: E402
+
+
+def solid_check(o):
+    bm = bmesh.new()
+    bm.from_mesh(o.data)
+    ok = all(len(e.link_faces) == 2 for e in bm.edges)
+    v = bm.calc_volume()
+    bm.free()
+    return ok, v
+
+
+ring_area = math.pi * ((50 / 64) ** 2 - (22 / 64) ** 2)
+cd.op_build({"name": "walled", "plane": "top", "size": 2.0, "res": res, "solid": b64(ring), "walls": {"on": True, "flat": 0.3, "top": 1.0}})
+ok, vol = solid_check(bpy.data.objects["walled"])
+check(ok and abs(vol - ring_area * 0.3) / (ring_area * 0.3) < 0.03, "flat walls make a closed solid of the right volume (%.3f m3, want %.3f)" % (vol, ring_area * 0.3))
+wave = [0.5 + 0.3 * math.sin(i / 512 * 2 * math.pi * 6) for i in range(512)]
+cd.op_build({"name": "walled", "plane": "top", "size": 2.0, "res": res, "solid": b64(ring),
+             "walls": {"on": True, "flat": 0.3, "top": 1.0, "strips": {"0": wave}}})
+wo = bpy.data.objects["walled"]
+ok, vol = solid_check(wo)
+zs = [v.co.z for v in wo.data.vertices]
+check(ok and abs(max(zs) - 0.8) < 0.01 and abs(vol - ring_area * 0.5) / (ring_area * 0.5) < 0.03,
+      "a wavy strip gives wavy walls, still closed (top %.3f m, volume %.3f, want %.3f)" % (max(zs), vol, ring_area * 0.5))
+inner = [v.co.z for v in wo.data.vertices if 0.05 < math.hypot(v.co.x, v.co.y) < 0.75 and v.co.z > 0.01]
+check(max(inner) > 0.7, "the hole's wall copies the outer strip (its top reaches %.2f m)" % max(inner))
+half = [0.8] * 256 + [None] * 256
+cd.op_build({"name": "walled", "plane": "top", "size": 2.0, "res": res, "solid": b64(ring),
+             "walls": {"on": True, "flat": 0.3, "top": 1.0, "strips": {"0": half}}})
+tops = sorted({round(v.co.z, 2) for v in bpy.data.objects["walled"].data.vertices})
+check(0.3 in tops and 0.8 in tops, "undrawn parts of a strip stay at the flat height (heights %s ... %s)" % (tops[:2], tops[-2:]))
+o2 = json.loads(cd.op_outline({"res": res, "solid": b64(ring)}))
+st = o2["outers"][0][0]
+check(len(o2["outers"]) == 1 and len(o2["holes"]) == 1 and st[0] == min(q[0] for q in o2["outers"][0]),
+      "the outline op gives one outer outline starting at its leftmost point, and its hole")
+check(json.loads(cd.op_get({"name": "walled"}))["walls"]["flat"] == 0.3, "the walls are kept with the canvas")
+cd.op_build({"name": "walled front", "plane": "front", "size": 2.0, "res": res, "solid": b64(ring), "walls": {"on": True, "flat": 0.4, "top": 1.0}})
+ys = [v.co.y for v in bpy.data.objects["walled front"].data.vertices]
+check(abs(min(ys) + 0.4) < 1e-4 and abs(max(ys)) < 1e-4, "on the front plane the walls rise toward the viewer (-Y)")
 for o in list(bpy.data.objects):
     bpy.data.objects.remove(o)
 
@@ -133,8 +173,10 @@ def browse():
         bb = cv.bounding_box()
         R = 256
 
-        def at(gx, gy):
-            return bb["x"] + gx / R * bb["width"], bb["y"] + gy / R * bb["height"]
+        def at(gx, gy):                     # measured each time: buttons below the canvas scroll the page when clicked
+            cv.scroll_into_view_if_needed()
+            b2 = cv.bounding_box()
+            return b2["x"] + gx / R * b2["width"], b2["y"] + gy / R * b2["height"]
 
         def drag(a, c, steps=12):
             pg.mouse.move(*at(*a))
@@ -194,6 +236,42 @@ def browse():
         time.sleep(3)
         out["build_info"] = pg.inner_text("#cvInfo")
         time.sleep(1)
+        # walls: pick the sides on the cube (turning it to reach the hidden ones), then draw a wave on the strip
+        time.sleep(0.6)
+        out["outline"] = pg.evaluate("CV.out?[CV.out.outers.length,CV.out.holes.length]:null")
+        cube = pg.query_selector("#cvCube")
+        cube.scroll_into_view_if_needed()
+        cb = cube.bounding_box()
+
+        def pick_visible():
+            faces = pg.evaluate("cubeFaces().filter(f=>!['top','bottom'].includes(f.k)).map(f=>[f.k,f.pts.reduce((a,p)=>[a[0]+p[0]/4,a[1]+p[1]/4],[0,0])])")
+            for k, (fx, fy) in faces:
+                if not pg.evaluate("!!CV.walls.sides['%s']" % k):
+                    pg.mouse.click(cb["x"] + fx / 300 * cb["width"], cb["y"] + fy / 300 * cb["height"])
+        pick_visible()
+        pg.mouse.move(cb["x"] + 20, cb["y"] + cb["height"] / 2)
+        pg.mouse.down()
+        for i in range(1, 11):
+            pg.mouse.move(cb["x"] + 20 + i * 15.7, cb["y"] + cb["height"] / 2)
+        pg.mouse.up()
+        pick_visible()
+        out["sides"] = pg.evaluate("Object.keys(CV.walls.sides).filter(k=>CV.walls.sides[k]).sort()")
+        strip = pg.query_selector("#cvStrip")
+        strip.scroll_into_view_if_needed()
+        sb = strip.bounding_box()
+        hh = sb["height"] * (320 - 40) / 320
+        pg.mouse.move(sb["x"] + 2, sb["y"] + hh * 0.5)
+        pg.mouse.down()
+        for i in range(1, 61):
+            fx = i / 60
+            pg.mouse.move(sb["x"] + 2 + fx * (sb["width"] - 4), sb["y"] + hh * (0.5 - 0.3 * math.sin(fx * 2 * math.pi * 3)))
+        pg.mouse.up()
+        out["strip"] = pg.evaluate("(()=>{const a=CV.walls.strips['0']||[];const d=a.filter(v=>v!=null);return [d.length,Math.max(...d),Math.min(...d)]})()")
+        pg.fill("#cvTop", "1.5")
+        pg.dispatch_event("#cvTop", "change")
+        pg.click("#cvBuild")
+        time.sleep(3)
+        out["wall_info"] = pg.inner_text("#cvInfo")
         out["load_opts"] = pg.evaluate("[...$('cvLoad').options].map(o=>o.value)")
         pg.click("#cvClear")
         out["cleared"] = n()
@@ -202,12 +280,13 @@ def browse():
         time.sleep(1.5)
         out["loaded"] = pg.evaluate("CV.pieces.map(p=>p.name)")
         out["loaded_px"] = pg.evaluate("cvSolid().reduce((a,b)=>a+b,0)")
+        out["loaded_walls"] = pg.evaluate("[(CV.walls.strips['0']||[]).filter(v=>v!=null).length, Object.keys(CV.walls.sides).filter(k=>CV.walls.sides[k]).length, CV.walls.top]")
         try:
             pg.query_selector("#cvCanvas").scroll_into_view_if_needed()
             shots = os.environ.get("SHOTS")
             if shots:
-                pg.screenshot(path=os.path.join(shots, "canvas_draw.png"), clip={"x": bb["x"] - 20, "y": bb["y"] - 330,
-                                                                                    "width": bb["width"] + 60, "height": bb["height"] + 520})
+                pg.query_selector("#cvCanvas").screenshot(path=os.path.join(shots, "canvas_draw.png"))
+                pg.query_selector("#cvWalls").screenshot(path=os.path.join(shots, "canvas_walls.png"))
         except Exception as ex:
             out["errors"].append("shot: %s" % ex)
         b.close()
@@ -231,14 +310,22 @@ check((out.get("names") or [""])[-1] == "donut body", "a piece can be renamed in
 check(out.get("fill_followed") == [0, 1] and out.get("fill_back") == 0,
       "moving the inner circle moves the hole with it, and Undo puts it back (%s, %s)" % (out.get("fill_followed"), out.get("fill_back")))
 check(out.get("open_flag") == [True, True], "deleting a fill's outline keeps the fill and marks it 'outline open' (%s)" % out.get("open_flag"))
+check("1 outline with 1 hole" in out.get("build_info", ""), "Build mesh makes the donut in Blender: " + out.get("build_info", ""))
+check(out.get("outline") == [1, 1], "the page gets the outline from Blender: one outer outline and one hole (%s)" % out.get("outline"))
+check(out.get("sides") == ["back", "front", "left", "right"], "clicking the cube's faces, turning it to reach the far ones, picks all four sides (%s)" % out.get("sides"))
+st = out.get("strip") or [0, 0, 0]
+check(st[0] > 450 and st[1] > 0.7 and st[2] < 0.3, "drawing across the strip sets a wavy height all the way round (%s)" % st)
 ob = bpy.data.objects.get("top-down donut")
-check(ob is not None and "1 outline with 1 hole" in out.get("build_info", ""), "Build mesh makes the donut in Blender: " + out.get("build_info", ""))
+check(ob is not None and "with walls" in out.get("wall_info", ""), "Build mesh with sides picked builds walls: " + out.get("wall_info", ""))
 if ob is not None:
-    area = sum(p.area for p in ob.data.polygons)
-    check(1.0 < area < 2.2 and all(abs(v.co.z) < 1e-6 for v in ob.data.vertices), "it lies flat on the top plane, about the right size (%.2f m2)" % area)
+    ok, vol = solid_check(ob)
+    zs = [v.co.z for v in ob.data.vertices]
+    check(ok and max(zs) > 1.0 and min(zs) > -1e-6, "the donut is a closed solid, its walls up to %.2f m (strip top 1.5 m)" % max(zs))
 check("top-down donut" in (out.get("load_opts") or []), "the built canvas appears in Load a canvas")
 check(out.get("cleared") == 0 and out.get("loaded") == out.get("names") and out.get("loaded_px") == out.get("ring_px"),
       "Load brings back every piece, the fill included")
+lw = out.get("loaded_walls") or [0, 0, 0]
+check(lw[0] > 450 and lw[1] == 4 and lw[2] == 1.5, "Load brings back the picked sides, the strip and the strip top (%s)" % lw)
 check(not out["errors"], "no page errors: %s" % out["errors"][:3])
 print("FAILS %d" % len(fails))
 sys.exit(1 if fails else 0)
