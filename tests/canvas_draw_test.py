@@ -75,6 +75,40 @@ for bad, why in [({"name": "taken"}, "isn't a canvas"), ({"solid": b64(np.zeros(
     except RuntimeError as e:
         check(why in str(e), "refuses with a clear message: " + str(e))
 check(json.loads(cd.op_get({"name": "ring"}))["plane"] == "side", "the canvas keeps its page data on the object")
+# pinch points: a hole touching the outside at a corner
+pin = np.zeros((40, 40), bool)
+pin[5:25, 5:25] = True
+pin[5:15, 5:15] = False          # the hole...
+pin[4, 4] = False
+pin[5, 5] = False                # ...whose corner meets the outside
+pin[10:15, 10:15] = False
+loops = cd.trace(pin)
+check(all(len(set(lp)) == len(lp) for lp in loops), "no traced loop visits a point twice, pinch points included (%d loops)" % len(loops))
+m2 = np.zeros((40, 40), bool)
+m2[5:25, 5:25] = True
+m2[6:12, 6:12] = False
+m2[12, 12] = False
+m2[12:18, 12:18] = False         # two holes touching at a corner
+cd.op_build({"name": "pinch", "plane": "top", "size": 1.0, "res": 40, "solid": b64(m2)})
+pa = sum(f.area for f in bpy.data.objects["pinch"].data.polygons)
+check(abs(pa - m2.sum() / 1600.0) < 0.01, "a pinched shape builds with the right area (%.4f m2, pixels %.4f)" % (pa, m2.sum() / 1600.0))
+# rebuilding over edits
+ob = bpy.data.objects["ring"]
+ob.data.vertices[0].co.z += 0.3
+try:
+    cd.op_build({"name": "ring", "plane": "top", "size": 2.0, "res": res, "solid": b64(ring)})
+    check(False, "a rebuild over edits is refused")
+except RuntimeError as e:
+    check("changed after it was built" in str(e), "a rebuild over edits is refused: " + str(e)[:80])
+cd.op_build({"name": "ring", "plane": "top", "size": 2.0, "res": res, "solid": b64(ring), "replace_edits": True})
+check(abs(bpy.data.objects["ring"].data.vertices[0].co.z) < 1e-6, "Replace my edits rebuilds anyway")
+cd.op_build({"name": "ring", "plane": "top", "size": 2.0, "res": res, "solid": b64(ring)})
+check(True, "an unedited canvas rebuilds without the tick")
+bpy.context.view_layer.objects.active = bpy.data.objects["ring"]
+core.set_mode(bpy.data.objects["ring"], "EDIT")
+cd.op_build({"name": "ring", "plane": "front", "size": 2.0, "res": res, "solid": b64(ring)})
+r2 = bpy.data.objects["ring"]
+check(r2.mode == "OBJECT" and all(abs(v.co.y) < 1e-6 for v in r2.data.vertices), "a canvas in Edit Mode is rebuilt from Object Mode, and the rebuild stays")
 for o in list(bpy.data.objects):
     bpy.data.objects.remove(o)
 
@@ -144,8 +178,14 @@ def browse():
         pg.mouse.move(*at(188, 128))
         pg.mouse.up()
         out["moved"] = pg.evaluate("(()=>{const p=CV.pieces.find(p=>p.id===CV.sel);return p?Math.round(p.x0):null})()")
+        out["fill_followed"] = pg.evaluate("(()=>{const m=cvSolid();return [m[128*256+128+20], m[128*256+80]]})()")
         pg.click("#cvUndo")
         out["unmoved"] = pg.evaluate("Math.round(CV.pieces[1].x0)")
+        out["fill_back"] = pg.evaluate("cvSolid()[128*256+128]")
+        # delete the big circle: the fill's outline opens, it keeps its shape and the list says so
+        pg.evaluate("document.querySelectorAll('#cvPieces button')[0].click()")
+        out["open_flag"] = pg.evaluate("[CV.pieces.find(p=>p.kind==='fill').open, document.getElementById('cvPieces').innerText.includes('outline open')]")
+        pg.click("#cvUndo")
         # rename the filled area in the list
         pg.evaluate("(()=>{const i=document.querySelectorAll('#cvPieces input')[2];i.value='donut body';i.dispatchEvent(new Event('change'))})()")
         out["names"] = pg.evaluate("CV.pieces.map(p=>p.name)")
@@ -188,6 +228,9 @@ check(out.get("after_erase") == 2 and out.get("after_undo") == 3, "Erase Space e
 check(out.get("picked") == "Circle 2" and out.get("moved") == 108 and out.get("unmoved") == 88,
       "Select picks a circle by its line, dragging moves it, Undo puts it back (%s, %s, %s)" % (out.get("picked"), out.get("moved"), out.get("unmoved")))
 check((out.get("names") or [""])[-1] == "donut body", "a piece can be renamed in the list")
+check(out.get("fill_followed") == [0, 1] and out.get("fill_back") == 0,
+      "moving the inner circle moves the hole with it, and Undo puts it back (%s, %s)" % (out.get("fill_followed"), out.get("fill_back")))
+check(out.get("open_flag") == [True, True], "deleting a fill's outline keeps the fill and marks it 'outline open' (%s)" % out.get("open_flag"))
 ob = bpy.data.objects.get("top-down donut")
 check(ob is not None and "1 outline with 1 hole" in out.get("build_info", ""), "Build mesh makes the donut in Blender: " + out.get("build_info", ""))
 if ob is not None:

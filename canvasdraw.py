@@ -21,6 +21,7 @@ from . import core
 from .core import OPS, EXTRA_STATE
 
 PROP = "crayon_canvas"
+SIG = "crayon_canvas_built"     # a fingerprint of the mesh as Build made it, to spot edits made since
 PLANES = ("top", "front", "side")
 RES_MAX = 1024
 SMOOTH = 1.0            # outline smoothing, in canvas pixels (Ramer-Douglas-Peucker tolerance): removes the pixel staircase
@@ -38,7 +39,8 @@ def decode_mask(b64, res):
 def trace(mask):
     """the outlines of the solid pixels, as closed loops of pixel-corner points (x right, y down). Each boundary edge is directed so
     solid lies on its left: outer outlines run one way and holes the other. Where two solid pixels touch
-    only at a corner, the loops turn so the pixels count as separate (no loop crosses itself)."""
+    only at a corner, the loops turn so the pixels count as separate. A loop that still passes one corner twice (a hole that
+    touches the outside at a corner) is split there into simple loops, so no loop visits a point twice."""
     h, w = mask.shape
     m = np.zeros((h + 2, w + 2), dtype=bool)
     m[1:-1, 1:-1] = mask
@@ -77,9 +79,30 @@ def trace(mask):
             if cur == start:
                 break
             loop.append(cur)
-        if len(loop) >= 3:
-            loops.append(loop)
+        for part in split_pinches(loop):
+            if len(part) >= 3:
+                loops.append(part)
     return loops
+
+
+def split_pinches(loop):
+    """cut a closed loop that visits some point twice into loops that each visit every point once"""
+    out = []
+    stack = []
+    where = {}
+    for pt in loop:
+        if pt in where:
+            k = where[pt]
+            part = stack[k:]                      # the stretch since the first visit closes on itself
+            out.append(part)
+            for q in part[1:]:
+                where.pop(q, None)
+            del stack[k + 1:]
+        else:
+            where[pt] = len(stack)
+            stack.append(pt)
+    out.append(stack)
+    return out
 
 
 def _pick_turn(cur, d, outs):
@@ -183,6 +206,12 @@ def build_mesh(me, loops, res, size, plane):
     return n, outer, holes
 
 
+def mesh_sig(me):
+    co = np.empty(len(me.vertices) * 3, dtype=np.float32)
+    me.vertices.foreach_get("co", co)
+    return "%d:%d:%d" % (len(me.vertices), len(me.polygons), zlib.crc32(co.tobytes()))
+
+
 def canvas_objects():
     return [o for o in bpy.data.objects if o.type == "MESH" and PROP in o.keys()]
 
@@ -206,11 +235,17 @@ def op_build(p):
     ob = bpy.data.objects.get(name)
     if ob is not None and (ob.type != "MESH" or PROP not in ob.keys()):
         raise RuntimeError("an object called %r already exists and isn't a canvas: rename the canvas" % name)
+    if ob is not None and ob.mode != "OBJECT":
+        core.set_mode(ob, "OBJECT")              # Edit Mode would write its own copy back over the rebuild
+    if ob is not None and SIG in ob.keys() and ob[SIG] != mesh_sig(ob.data) and not p.get("replace_edits"):
+        raise RuntimeError("%r was changed after it was built (for example by Shape Reduce or in Edit Mode). Tick 'Replace my edits' "
+                           "to rebuild it anyway, or give the canvas a new name to build a second object." % name)
     if ob is None:
         me = bpy.data.meshes.new(name)
         ob = bpy.data.objects.new(name, me)
         bpy.context.scene.collection.objects.link(ob)
     n, outer, holes = build_mesh(ob.data, loops, res, size, plane)
+    ob[SIG] = mesh_sig(ob.data)
     if n == 0:
         raise RuntimeError("the filled area is too thin to make faces")
     ob[PROP] = json.dumps({"version": 1, "name": name, "plane": plane, "size": size, "res": res,

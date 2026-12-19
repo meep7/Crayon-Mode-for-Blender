@@ -161,7 +161,7 @@ table.meas td.d{color:#8d94a5;text-align:right;width:56px}
 <canvas id="cvCanvas" width="512" height="512" style="width:100%;max-width:340px;height:auto;aspect-ratio:1/1;background:#0f1117;border-radius:6px;touch-action:none;cursor:crosshair"></canvas>
 <div class="hint" id="cvInfo"></div>
 <div id="cvPieces"></div>
-<div class="btns"><button id="cvUndo">Undo</button><button id="cvClear">Clear</button><button id="cvBuild" class="primary">Build mesh</button></div>
+<div class="btns"><button id="cvUndo">Undo</button><button id="cvClear">Clear</button><button id="cvBuild" class="primary">Build mesh</button><label style="flex:1;align-self:center;font-size:12px"><input type="checkbox" id="cvReplace"> Replace my edits</label></div>
 <div class="row"><label>Load a canvas</label><select id="cvLoad" style="flex:1"></select><button id="cvLoadBtn">Load</button></div>
 <h3 data-i="detail">Detail map</h3>
 <div class="hint">Which areas deserve the most detail (red) and the least (blue). Place points and set their detail and radius; detail fades from each point's centre to its edge, measured along the surface. Shape Reduce uses it ("Use detail map").</div>
@@ -933,7 +933,7 @@ function cvBox(p){
 function cvSnap(){return{next:CV.next,pieces:CV.pieces.map(p=>{const q=Object.assign({},p);delete q._m;if(p.mask)q.mask=p.mask.slice();if(p.pts)q.pts=p.pts.map(t=>t.slice());return q})}}
 function cvPush(){CV.undo.push(cvSnap());if(CV.undo.length>60)CV.undo.shift()}
 function cvDraw(){
-  const R=CV.res,img=cvOX.createImageData(R,R),d=img.data,lines=cvLines(),solid=cvSolid();
+  const R=CV.res,img=cvOX.createImageData(R,R),d=img.data,lines=cvLines();cvRefill(lines);const solid=cvSolid();
   for(let i=0;i<R*R;i++){const o=i*4;if(lines[i]){d[o]=230;d[o+1]=232;d[o+2]=240;d[o+3]=255}else if(solid[i]){d[o]=76;d[o+1]=110;d[o+2]=245;d[o+3]=200}}
   cvOX.putImageData(img,0,0);cvX.clearRect(0,0,cvC.width,cvC.height);
   const S=cvC.width/R;cvX.strokeStyle='#1f2330';cvX.lineWidth=1;cvX.beginPath();
@@ -947,7 +947,7 @@ function cvList(){
   CV.pieces.forEach(p=>{const r=document.createElement('div');r.className='row';r.style.background=p.id===CV.sel?'#262a38':'';
     const n=document.createElement('input');n.type='text';n.value=p.name;n.maxLength=40;n.style.flex='1';n.style.minWidth='0';n.title='Rename this piece';
     n.onchange=()=>{cvPush();p.name=n.value.trim()||p.name;cvList()};n.onfocus=()=>{CV.sel=p.id;cvDraw()};
-    const k=document.createElement('span');k.className='hint';k.textContent=CV_KIND[p.kind];k.style.flex='0 0 70px';
+    const k=document.createElement('span');k.className='hint';k.textContent=p.open?'Fill: outline open':CV_KIND[p.kind];if(p.open)k.style.color='#ff8f6b';k.style.flex='0 0 70px';
     const del=document.createElement('button');del.textContent='Delete';del.style.flex='0 0 auto';del.onclick=()=>{cvPush();CV.pieces=CV.pieces.filter(q=>q!==p);if(CV.sel===p.id)CV.sel=null;cvRedraw()};
     r.append(n,k,del);el.appendChild(r)});
   if(!CV.pieces.length)el.innerHTML='<div class="hint">No pieces yet.</div>'}
@@ -958,20 +958,30 @@ function cvFlood(ok,start){const R=CV.res,out=new Uint8Array(R*R),st=[start];let
   while(st.length){const i=st.pop(),x=i%R,y=(i/R)|0;if(x===0||y===0||x===R-1||y===R-1)edge=true;
     for(const j of[x>0?i-1:-1,x<R-1?i+1:-1,y>0?i-R:-1,y<R-1?i+R:-1])if(j>=0&&!out[j]&&ok(j)){out[j]=1;st.push(j)}}
   return{out,edge}}
-function cvFill(x,y){
-  const R=CV.res,i=(y|0)*R+(x|0),lines=cvLines();
-  if(lines[i]){cvInfo('That is on a line: click inside the outline.');return}
+// A filled area remembers the point you clicked (its seed). Whenever an outline moves, changes size or goes away, every fill is
+// worked out again from its seed, so it follows its outlines; if its outline is no longer closed it keeps its last shape and the
+// list says so.
+function cvRegion(x,y,lines){
+  const R=CV.res,i=Math.min(R-1,Math.max(0,y|0))*R+Math.min(R-1,Math.max(0,x|0));
+  if(lines[i])return{why:'online'};
   const {out,edge}=cvFlood(j=>!lines[j],i);
-  if(edge){cvInfo("That area isn't closed: it runs off the edge of the canvas. Close the outline, then fill.");return}
+  if(edge)return{why:'open'};
   for(let j=0;j<R*R;j++)if(lines[j]&&!out[j]){const a=j%R,b=(j/R)|0;let near=false;
     for(let dy=-1;dy<=1&&!near;dy++)for(let dx=-1;dx<=1;dx++){const u=a+dx,v=b+dy;if(u>=0&&v>=0&&u<R&&v<R&&out[v*R+u]===1){near=true;break}}if(near)out[j]=2}
   for(let j=0;j<R*R;j++)if(out[j])out[j]=1;
-  cvPush();const p=cvAdd('fill',{mask:out});CV.sel=p.id;cvInfo('Filled. Build mesh makes it in Blender.');cvRedraw()}
+  return{mask:out}}
+function cvRefill(lines){
+  for(const p of CV.pieces)if(p.kind==='fill'&&p.sx!==undefined){const r=cvRegion(p.sx,p.sy,lines);
+    if(r.mask){p.mask=r.mask;p.open=false}else p.open=true}}
+function cvFill(x,y){
+  const r=cvRegion(x,y,cvLines());
+  if(r.why==='online'){cvInfo('That is on a line: click inside the outline.');return}
+  if(r.why==='open'){cvInfo("That area isn't closed: it runs off the edge of the canvas. Close the outline, then fill.");return}
+  cvPush();const p=cvAdd('fill',{mask:r.mask,sx:x,sy:y});CV.sel=p.id;cvInfo('Filled. Build mesh makes it in Blender.');cvRedraw()}
 function cvErase(x,y){
   const R=CV.res,i=(y|0)*R+(x|0);
   for(let k=CV.pieces.length-1;k>=0;k--){const p=CV.pieces[k];if(p.kind!=='fill'||!p.mask[i])continue;
-    cvPush();const {out}=cvFlood(j=>p.mask[j]===1,i);for(let j=0;j<R*R;j++)if(out[j])p.mask[j]=0;
-    if(!p.mask.some(v=>v))CV.pieces.splice(k,1);cvInfo('Emptied.');cvRedraw();return}
+    cvPush();CV.pieces.splice(k,1);if(CV.sel===p.id)CV.sel=null;cvInfo('Emptied.');cvRedraw();return}
   cvInfo('Nothing is filled there.')}
 function cvPick(x,y){const R=CV.res;   // a line under the pointer wins over a filled area (fills cover the lines they touch)
   for(const pass of['line','fill'])for(let k=CV.pieces.length-1;k>=0;k--){const p=CV.pieces[k];if((p.kind==='fill')!==(pass==='fill'))continue;const m=cvMask(p);
@@ -979,6 +989,7 @@ function cvPick(x,y){const R=CV.res;   // a line under the pointer wins over a f
   return null}
 function cvMove(p,o,dx,dy){
   if(p.kind==='stroke')p.pts=o.pts.map(t=>[t[0]+dx,t[1]+dy]);
+  else if(p.kind==='fill'&&o.sx!==undefined){p.sx=o.sx+dx;p.sy=o.sy+dy}
   else if(p.kind==='fill'){const R=CV.res,ix=Math.round(dx),iy=Math.round(dy),m=new Uint8Array(R*R);
     for(let j=0;j<R*R;j++)if(o.mask[j]){const u=j%R+ix,v=((j/R)|0)+iy;if(u>=0&&v>=0&&u<R&&v<R)m[v*R+u]=1}p.mask=m}
   else{p.x0=o.x0+dx;p.x1=o.x1+dx;p.y0=o.y0+dy;p.y1=o.y1+dy}
@@ -1013,11 +1024,11 @@ function cvUnrle(r,len){const m=new Uint8Array(len);let i=0,v=0;for(const n of r
 async function cvDeflate64(bytes){const s=new Blob([bytes]).stream().pipeThrough(new CompressionStream('deflate'));const b=new Uint8Array(await new Response(s).arrayBuffer());
   let t='';for(let i=0;i<b.length;i+=0x8000)t+=String.fromCharCode.apply(null,b.subarray(i,i+0x8000));return btoa(t)}
 function cvSave(){return CV.pieces.map(p=>{const q={id:p.id,kind:p.kind,name:p.name,w:p.w};
-  if(p.kind==='fill')q.rle=cvRle(p.mask);else if(p.kind==='stroke')q.pts=p.pts.map(t=>[+t[0].toFixed(2),+t[1].toFixed(2)]);else Object.assign(q,{x0:p.x0,y0:p.y0,x1:p.x1,y1:p.y1});return q})}
+  if(p.kind==='fill'){q.rle=cvRle(p.mask);if(p.sx!==undefined){q.sx=+p.sx.toFixed(2);q.sy=+p.sy.toFixed(2)}}else if(p.kind==='stroke')q.pts=p.pts.map(t=>[+t[0].toFixed(2),+t[1].toFixed(2)]);else Object.assign(q,{x0:p.x0,y0:p.y0,x1:p.x1,y1:p.y1});return q})}
 $('cvBuild').onclick=async()=>{
   const solid=cvSolid();if(!solid.some(v=>v)){cvInfo('Nothing is filled yet: draw a closed outline and use Fill Space inside it.');return}
   const j=await api('canvas_build',{name:$('cvName').value.trim()||'Canvas',plane:$('cvPlane').value,size:+$('cvSize').value||2,res:CV.res,
-    solid:await cvDeflate64(solid),pieces:cvSave()});
+    solid:await cvDeflate64(solid),pieces:cvSave(),replace_edits:$('cvReplace').checked});
   if(j.ok)cvInfo(j.message)};
 $('cvLoadBtn').onclick=async()=>{const name=$('cvLoad').value;if(!name)return;
   const r=await fetch('/api/cmd?t='+TOKEN,{method:'POST',headers:{'X-Token':TOKEN,'Content-Type':'application/json'},body:JSON.stringify({op:'canvas_get',name})});
