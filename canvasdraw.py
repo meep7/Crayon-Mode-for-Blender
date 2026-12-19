@@ -430,6 +430,70 @@ def build_walls(me, loops, res, size, plane, walls, mask=None, paint_top=None, p
     return nf, len(outers), len(holes)
 
 
+# ------------------------------------------------------------------ fewer faces (step 6)
+
+def reduce_mesh(me, tol, quads):
+    """the fewest faces that stay within `tol` metres of the built shape: Shape Reduce's simplifier (quadric error, every merge
+    recorded) run on the whole canvas mesh, then the deepest checkpoint whose worst distance from the original is within tol.
+    Shape Reduce stops at 10% of a part's faces; a canvas build starts far denser than it needs, so it may go down to 1%.
+    quads: join the triangles into quads afterwards where they make flat, well-shaped pairs (Tidy's quad join), keeping
+    sharp edges such as a rim. Returns (faces before, faces after)."""
+    from . import shapereduce as sr
+    bm = bmesh.new()
+    bm.from_mesh(me)
+    bmesh.ops.triangulate(bm, faces=bm.faces[:])
+    co = np.array([v.co[:] for v in bm.verts], dtype=float)
+    tris = [[v.index for v in f.verts] for f in bm.faces]
+    bm.free()
+    before = len(me.polygons)
+    floor0 = sr.FLOOR
+    sr.FLOOR = 0.01
+    try:
+        gen = sr._simplify(co, tris, set(), set())       # a long-op generator (it yields progress): run it to the end
+        while True:
+            try:
+                next(gen)
+            except StopIteration as done:
+                merges, checks = done.value
+                break
+    finally:
+        sr.FLOOR = floor0
+    verts0 = sorted({v for t in tris for v in t})
+    pre = sr._deviation_pre(co, tris, verts0, None)
+
+    def worst(k):
+        co1, t1 = sr._replay_positions(co, tris, merges, k)
+        return sr._deviation(co, tris, co1, t1, verts0, pre=pre)[0]
+    ks = [c[0] for c in checks]
+    lo, hi = -1, len(ks) - 1                 # binary search: the deepest checkpoint still within tol
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if worst(ks[mid]) <= tol:
+            lo = mid
+        else:
+            hi = mid - 1
+    k = ks[lo] if lo >= 0 else 0
+    co1, t1 = sr._replay_positions(co, tris, merges, k)
+    bm = bmesh.new()
+    used = sorted({v for t in t1 for v in t})
+    vmap = {v: bm.verts.new(tuple(co1[v])) for v in used}
+    for t in t1:
+        try:
+            bm.faces.new([vmap[v] for v in t])
+        except ValueError:
+            pass
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])      # the quad join compares normals: work them out first
+    if quads:
+        ang = np.radians(60.0)           # looser joins make more quads but badly shaped ones (worse for rigging)
+        bmesh.ops.join_triangles(bm, faces=bm.faces[:], angle_face_threshold=ang, angle_shape_threshold=ang,
+                                 cmp_seam=False, cmp_sharp=False, cmp_uvs=False, cmp_vcols=False, cmp_materials=False)
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
+    bm.to_mesh(me)
+    bm.free()
+    me.update()
+    return before, len(me.polygons)
+
+
 def canvas_objects():
     return [o for o in bpy.data.objects if o.type == "MESH" and PROP in o.keys()]
 
@@ -476,15 +540,25 @@ def op_build(p):
                                       decode_paint(surf.get("top"), res), decode_paint(surf.get("bottom"), res))
     else:
         n, outer, holes = build_mesh(ob.data, loops, res, size, plane)
-    ob[SIG] = mesh_sig(ob.data)
     if n == 0:
         raise RuntimeError("the filled area is too thin to make faces")
+    faces = p.get("faces") or {}
+    reduced = ""
+    if faces.get("reduce", False) or faces.get("quads", False):
+        detail = float(faces.get("detail", 0.3))               # percent of the canvas size
+        if not 0.01 <= detail <= 10:
+            raise RuntimeError("Detail must be 0.01 to 10%")
+        b4, n = reduce_mesh(ob.data, size * detail / 100.0, bool(faces.get("quads")))
+        reduced = ", reduced from %d to %d %s (within %.1f mm)" % (b4, n, "faces, quads where they fit" if faces.get("quads") else "triangles",
+                                                                     size * detail * 10)
+    ob[SIG] = mesh_sig(ob.data)                  # after any reduce: the fingerprint is of the mesh as Build leaves it
     ob[PROP] = json.dumps({"version": 2, "name": name, "plane": plane, "size": size, "res": res,
-                           "pieces": p.get("pieces", []), "walls": walls, "surfaces": p.get("surfaces") or {}})
+                           "pieces": p.get("pieces", []), "walls": walls, "surfaces": p.get("surfaces") or {},
+                           "faces": p.get("faces") or {}})
     return "built %r on the %s plane: %d outline%s%s, %d %s, %.2f m across%s" % (
         name, plane, outer, "" if outer == 1 else "s",
         (" with %d hole%s" % (holes, "" if holes == 1 else "s")) if holes else "", n, "faces" if use_walls else "triangles", size,
-        (", with walls (flat parts %.2f m)" % float(walls.get("flat", 0.3))) if use_walls else "")
+        (", with walls (flat parts %.2f m)" % float(walls.get("flat", 0.3))) if use_walls else "") + reduced
 
 
 def op_get(p):
