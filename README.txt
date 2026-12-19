@@ -1,4 +1,4 @@
-CRAYON MODE (FOR BLENDER)  -  version 3.19
+CRAYON MODE (FOR BLENDER)  -  version 3.20
 A browser page that mirrors Blender live and lets you shape your model with sliders and your own tools. Blender 4.2 or newer (tested on 5.3).
 
 INSTALL (once)
@@ -50,6 +50,16 @@ BODY COMPOSITION (v3.2) - works on any model
 5. "Apply to mesh" bakes the result (only works if no other shape keys exist).
 Notes: tested in Blender 5.3 (headless and the page in a browser). Extreme settings can still fold a few
 triangles (arm/torso, mouth). Relief amplitudes are first guesses; edit them per group in the table.
+
+NEW IN 3.20: Canvas Draw walls (step 3)
+ - A cube picker under the canvas: drag it to turn it, click a face to pick that side. A side is the part of the outline
+   facing that way (on a circle, a quarter of the way round). Picking any side gives the shape walls.
+ - The wall strip: the outer outline unrolled, left to right from the start marked on the canvas (its leftmost point),
+   with the picked sides bright and the others dimmed. Draw the wall height on it; where strokes overlap the newest wins.
+   Undrawn parts stay at Flat height; Strip top says how many metres the top of the strip stands for.
+ - Build mesh then makes a closed solid: the outline at the bottom, walls up to the drawn heights, and a top that slopes
+   straight between the walls. Holes copy the outer wall's heights until they get strips of their own (step 4).
+ - The picked sides, the strips and both heights are kept with the canvas and come back with Load.
 
 NEW IN 3.19: Canvas Draw, step 1
  - A Canvas Draw panel: pick a plane (top, front or side) and a size, draw closed outlines with the pencil or the preset
