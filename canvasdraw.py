@@ -347,6 +347,43 @@ def inside_triangles(fo, orig_v, edges):
     return [tris[t] for t in range(len(tris)) if side[t] == 1]
 
 
+def inward_normals(pts, mask, res, span_px=6.0):
+    """unit normals at each point of a loop, pointing into the shape (checked against the canvas pixels). span_px: how far along
+    the loop the direction is averaged; the curved walls pass their inset distance, so the rim stays as smooth as it is far in"""
+    # directions from a wide window, then averaged along the loop: the outline keeps small pixel steps (at 45 degrees most of
+    # all), and a direction that swings at each step would kink an inset rim over itself
+    seg = np.hypot(*(np.roll(pts, -1, axis=0) - pts).T).mean() + 1e-9
+    w = int(min(len(pts) // 6, max(6, span_px / seg)))
+    t = np.roll(pts, -w, axis=0) - np.roll(pts, w, axis=0)
+    t = sum(np.roll(t, k, axis=0) for k in range(-w, w + 1))
+    L = np.hypot(t[:, 0], t[:, 1])[:, None] + 1e-9
+    nrm = np.stack([-t[:, 1], t[:, 0]], 1) / L
+    if mask is None:
+        return nrm
+    q = pts + nrm * 1.5
+    qi = np.clip(q.astype(int), 0, res - 1)
+    inside = mask[qi[:, 1], qi[:, 0]]
+    # a loop has the shape on the same side all the way round: decide that side once, by majority (single points at pixel
+    # corners can read the wrong side and would fold the curved rim over itself)
+    return nrm if inside.mean() >= 0.5 else -nrm
+
+
+def inner_points(mask, bpts, res):
+    """surface points every GRID px inside the shape, kept clear of the outline"""
+    if mask is None:
+        return np.zeros((0, 2))
+    ys, xs = np.nonzero(mask[::GRID, ::GRID])
+    cand = np.stack([xs * GRID + GRID / 2.0, ys * GRID + GRID / 2.0], 1)
+    cand = cand[mask[np.clip(cand[:, 1].astype(int), 0, res - 1), np.clip(cand[:, 0].astype(int), 0, res - 1)]]
+    if not len(cand):
+        return np.zeros((0, 2))
+    near = np.full(len(cand), np.inf)
+    for k in range(0, len(bpts), 1024):
+        d2 = ((cand[:, None, :] - bpts[None, k:k + 1024, :]) ** 2).sum(-1)
+        near = np.minimum(near, d2.min(1))
+    return cand[near > (GRID * 0.75) ** 2]
+
+
 def build_walls(me, loops, res, size, plane, walls, mask=None, paint_top=None, paint_bottom=None):
     """a closed solid: walls round every outline up to each point's height, a top surface between them and a bottom.
     Outer outlines take their strip's heights (key "0", "1", ...). A hole takes its own strip (key "h0", "h1", ... in canonical
@@ -374,53 +411,79 @@ def build_walls(me, loops, res, size, plane, walls, mask=None, paint_top=None, p
         under = (flat / top) if outer else outer_frac
         hs = np.array([max(eps, strip_height(own, i / n, under) * top) for i in range(n)])
         rings.append((pts, hs))
-    bpts = np.vstack([r[0] for r in rings])
+    # the wall shape (step 7): one profile for the walls, the inset (toward the inside of the shape, as a fraction of `depth`)
+    # at each height from the bottom (0) to the top (1); the wall is built as rings at several heights following it
+    shape = walls.get("shape") or {}
+    prof = shape.get("profile")
+    depth_px = float(shape.get("depth", 0.0)) / size * res
+    apply_to = shape.get("apply", "all")
+    curved = bool(prof) and depth_px > 0
+    levels = 8 if curved else 1
+    ts = np.linspace(0.0, 1.0, levels + 1)
+
+    def prof_at(t):
+        return float(np.interp(t, np.linspace(0.0, 1.0, len(prof)), prof)) if curved else 0.0
+    level_pts = []                                     # per ring: [positions at each level], heights per level
+    for idx, (pts, hs) in enumerate(rings):
+        outer = idx < len(outers)
+        uses = curved and (apply_to == "all" or (apply_to == "outer") == outer)
+        inw = inward_normals(pts, mask, res, max(6.0, depth_px)) if uses else np.zeros_like(pts)
+        level_pts.append([pts + inw * depth_px * prof_at(t) for t in ts])
+    if curved:                       # deeper than the shape is wide: a rim turns inside out, or a hole's rim passes the outer one
+        for j, t in enumerate(ts):
+            bad = any(np.sign(signed_area(lv[j])) != np.sign(signed_area(rings[i][0])) for i, lv in enumerate(level_pts))
+            for hi, h in enumerate(holes):
+                own = level_pts[h["in"]][j]
+                bad = bad or not all(_inside(q, own) for q in level_pts[len(outers) + hi][j][::max(1, len(level_pts[len(outers) + hi][j]) // 16)])
+            if bad:
+                raise RuntimeError("Curve depth %.2f m is too deep for this shape: the curved walls would cross each other. "
+                                   "Lower Curve depth, or apply the shape to fewer walls." % float(shape.get("depth", 0)))
+    bot_b = np.vstack([lv[0] for lv in level_pts])
+    top_b = np.vstack([lv[-1] for lv in level_pts])
     bh = np.concatenate([r[1] for r in rings])
-    # inner points: on a grid, inside the shape, not too close to an outline
-    inner = np.zeros((0, 2))
-    if mask is not None:
-        ys, xs = np.nonzero(mask[::GRID, ::GRID])
-        cand = np.stack([xs * GRID + GRID / 2.0, ys * GRID + GRID / 2.0], 1)
-        cand = cand[mask[np.clip(cand[:, 1].astype(int), 0, res - 1), np.clip(cand[:, 0].astype(int), 0, res - 1)]]
-        if len(cand):
-            near = np.full(len(cand), np.inf)
-            for k in range(0, len(bpts), 1024):
-                d2 = ((cand[:, None, :] - bpts[None, k:k + 1024, :]) ** 2).sum(-1)
-                near = np.minimum(near, d2.min(1))
-            inner = cand[near > (GRID * 0.75) ** 2]
-    top_in = blend(inner, bpts, bh) + sample_paint(paint_top, inner) * top if len(inner) else np.zeros(0)
-    top_in = np.maximum(top_in, eps)
-    bot_in = -np.maximum(0.0, sample_paint(paint_bottom, inner)) * top if len(inner) else np.zeros(0)
-    # one triangulation of the outline plus the inner points, used for the top and (reversed) the bottom
-    allpts = np.vstack([bpts, inner]) if len(inner) else bpts
     edges = []
     base = 0
     for pts, _ in rings:
         n = len(pts)
         edges += [(base + i, base + (i + 1) % n) for i in range(n)]
         base += n
-    vo, _, fo, orig_v, _, _ = geometry.delaunay_2d_cdt([Vector((float(x), float(y))) for x, y in allpts], edges, [], 0, 1e-6)
-    keep = inside_triangles(fo, orig_v, edges)
-    world = to_world(allpts, res, size, plane)
-    nb = len(bpts)
-    h_top = np.concatenate([bh, top_in])
-    h_bot = np.concatenate([np.zeros(nb), bot_in])
+    top_inner = inner_points(mask, top_b, res)
+    bot_inner = top_inner if not curved else inner_points(mask, bot_b, res)
+    top_in = blend(top_inner, top_b, bh) + sample_paint(paint_top, top_inner) * top if len(top_inner) else np.zeros(0)
+    top_in = np.maximum(top_in, eps)
+    bot_in = -np.maximum(0.0, sample_paint(paint_bottom, bot_inner)) * top if len(bot_inner) else np.zeros(0)
     bm = bmesh.new()
-    lo = [bm.verts.new(tuple(world[i] + nrm * h_bot[i])) for i in range(len(allpts))]
-    hi = [bm.verts.new(tuple(world[i] + nrm * h_top[i])) for i in range(len(allpts))]
-    base = 0
-    for pts, _ in rings:
-        n = len(pts)
-        for i in range(n):
-            a, b = base + i, base + (i + 1) % n
-            bm.faces.new((lo[a], lo[b], hi[b], hi[a]))
-        base += n
-    for ids in keep:
-        try:
-            bm.faces.new([hi[i] for i in ids])
-            bm.faces.new([lo[i] for i in reversed(ids)])
-        except ValueError:
-            pass
+
+    def vert(px, h):
+        return bm.verts.new(tuple(to_world(np.asarray([px], dtype=float), res, size, plane)[0] + nrm * h))
+    rv = []                                            # per ring, per level, per point: the wall's vertices
+    for (pts, hs), lv in zip(rings, level_pts):
+        rv.append([[vert(lv[j][i], hs[i] * ts[j]) for i in range(len(pts))] for j in range(levels + 1)])
+    for ring in rv:
+        n = len(ring[0])
+        for j in range(levels):
+            for i in range(n):
+                k = (i + 1) % n
+                bm.faces.new((ring[j][i], ring[j][k], ring[j + 1][k], ring[j + 1][i]))
+    nb = len(bh)
+    for level, inner, hin, flip in ((levels, top_inner, top_in, False), (0, bot_inner, bot_in, True)):
+        bnd = top_b if level == levels else bot_b
+        allpts = np.vstack([bnd, inner]) if len(inner) else bnd
+        _, _, fo, orig_v, _, _ = geometry.delaunay_2d_cdt([Vector((float(x), float(y))) for x, y in allpts], edges, [], 0, 1e-6)
+        if any(not o for o in orig_v[:len(allpts) + 1000]) and curved:
+            bm.free()
+            raise RuntimeError("Curve depth %.2f m is too deep for this shape: the curved walls would cross each other at the %s. "
+                               "Lower Curve depth, or apply the shape to fewer walls." % (float(shape.get("depth", 0)),
+                                                                                         "top" if level == levels else "bottom"))
+        keep = inside_triangles(fo, orig_v, edges)
+        bverts = [v for ring in rv for v in ring[level]]
+        iverts = [vert(inner[i], hin[i]) for i in range(len(inner))]
+        allv = bverts + iverts
+        for ids in keep:
+            try:
+                bm.faces.new([allv[i] for i in (reversed(ids) if flip else ids)])
+            except ValueError:
+                pass
     bmesh.ops.delete(bm, geom=[v for v in bm.verts if not v.link_faces], context="VERTS")
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
     nf = len(bm.faces)
@@ -494,6 +557,113 @@ def reduce_mesh(me, tol, quads):
     return before, len(me.polygons)
 
 
+# ------------------------------------------------------------------ canvases on an existing model (step 9)
+
+AXES = {   # plane: (u axis, v axis, outward normal): the canvas's right, its up, and the side the viewer looks from
+    "top": ((1, 0, 0), (0, 1, 0), (0, 0, 1)),
+    "front": ((1, 0, 0), (0, 0, 1), (0, -1, 0)),
+    "side": ((0, 1, 0), (0, 0, 1), (1, 0, 0)),
+}
+LIFT = 0.0005           # m: built shapes sit this far off the model's surface, so the two don't flicker through each other
+
+
+def _model(name):
+    ob = bpy.data.objects.get(str(name or ""))
+    if ob is None or ob.type != "MESH" or PROP in ob.keys():
+        raise RuntimeError("no model called %r (pick a mesh that isn't a canvas)" % name)
+    from mathutils.bvhtree import BVHTree
+    dg = bpy.context.evaluated_depsgraph_get()
+    ev = ob.evaluated_get(dg)
+    me = ev.to_mesh()
+    try:
+        mw = np.array(ob.matrix_world)
+        co = np.array([v.co[:] for v in me.vertices], dtype=float)
+        co = co @ mw[:3, :3].T + mw[:3, 3]
+        polys = [tuple(pl.vertices) for pl in me.polygons]
+    finally:
+        ev.to_mesh_clear()
+    if not polys:
+        raise RuntimeError("%r has no faces to draw on" % ob.name)
+    return ob, co, BVHTree.FromPolygons(co.tolist(), polys)
+
+
+def model_frame(co, plane):
+    """the canvas square that fits the model seen from that side: its centre and size (10% margin)"""
+    u, v, n = (np.asarray(a, dtype=float) for a in AXES[plane])
+    pu, pv = co @ u, co @ v
+    size = max(pu.max() - pu.min(), pv.max() - pv.min()) * 1.1 or 1.0
+    centre = u * (pu.max() + pu.min()) / 2 + v * (pv.max() + pv.min()) / 2 + n * float((co @ n).min())
+    return centre, float(size)
+
+
+def surface_at(tree, co, plane, centre, size, uv):
+    """where a ray from outside the model, straight in from the canvas side, first meets it, for canvas-plane offsets uv (m);
+    None where it misses"""
+    u, v, n = (np.asarray(a, dtype=float) for a in AXES[plane])
+    top = float((co @ n).max()) + 1.0
+    from mathutils import Vector
+    out = []
+    for a, b in uv:
+        o = centre + u * a + v * b
+        o = o + n * (top - float(o @ n))
+        hit = tree.ray_cast(Vector(o.tolist()), Vector((-n).tolist()))
+        out.append(None if hit[0] is None else np.array(hit[0][:]))
+    return out
+
+
+def op_model_view(p):
+    """the model seen from the canvas side, for the page's background: a shade per canvas pixel (0 = the model isn't there),
+    and the frame (centre, size) the canvas takes on it"""
+    plane = p.get("plane", "top")
+    if plane not in PLANES:
+        raise RuntimeError("unknown plane %r" % plane)
+    res = int(p.get("res", 256))
+    ob, co, tree = _model(p.get("name"))
+    centre, size = model_frame(co, plane)
+    u, v, n = (np.asarray(a, dtype=float) for a in AXES[plane])
+    from mathutils import Vector
+    top = float((co @ n).max()) + 1.0
+    img = np.zeros((res, res), dtype=np.uint8)
+    nv = Vector((-n).tolist())
+    for y in range(res):
+        b = (0.5 - (y + 0.5) / res) * size
+        for x in range(res):
+            a = ((x + 0.5) / res - 0.5) * size
+            o = centre + u * a + v * b
+            o = o + n * (top - float(o @ n))
+            hit = tree.ray_cast(Vector(o.tolist()), nv)
+            if hit[0] is not None:
+                facing = abs(float(np.dot(np.array(hit[1][:]), n)))
+                img[y, x] = int(60 + 190 * facing)
+    return json.dumps({"name": ob.name, "plane": plane, "size": size, "centre": centre.tolist(), "res": res,
+                       "img": base64.b64encode(zlib.compress(img.tobytes())).decode()})
+
+
+def conform(me, model, plane, size, res):
+    """move a canvas mesh built on the plane onto the model's surface: each point keeps its place on the canvas, its base goes to
+    where a ray straight in from the canvas side meets the model, and its height above the canvas becomes height above the
+    surface. Points over a gap in the model take the nearest surface point. Returns how many missed."""
+    ob, co, tree = _model(model.get("name"))
+    centre = np.asarray(model.get("centre"), dtype=float)
+    u, v, n = (np.asarray(a, dtype=float) for a in AXES[plane])
+    vs = np.array([vv.co[:] for vv in me.vertices], dtype=float)
+    uv = np.stack([vs @ u, vs @ v], 1)
+    h = vs @ n
+    hits = surface_at(tree, co, plane, centre, size, uv.tolist())
+    from mathutils import Vector
+    missed = 0
+    out = np.empty_like(vs)
+    for i, (hp, (a, b)) in enumerate(zip(hits, uv)):
+        if hp is None:
+            missed += 1
+            q = centre + u * a + v * b
+            hp = np.array(tree.find_nearest(Vector(q.tolist()))[0][:])
+        out[i] = hp + n * (h[i] + LIFT)
+    me.vertices.foreach_set("co", out.ravel().astype(np.float32))
+    me.update()
+    return missed
+
+
 def canvas_objects():
     return [o for o in bpy.data.objects if o.type == "MESH" and PROP in o.keys()]
 
@@ -542,6 +712,11 @@ def op_build(p):
         n, outer, holes = build_mesh(ob.data, loops, res, size, plane)
     if n == 0:
         raise RuntimeError("the filled area is too thin to make faces")
+    model = p.get("model") or None
+    on_model = ""
+    if model:
+        missed = conform(ob.data, model, plane, size, res)
+        on_model = " on %s%s" % (model.get("name"), (" (%d points over gaps went to the nearest surface)" % missed) if missed else "")
     faces = p.get("faces") or {}
     reduced = ""
     if faces.get("reduce", False) or faces.get("quads", False):
@@ -554,11 +729,11 @@ def op_build(p):
     ob[SIG] = mesh_sig(ob.data)                  # after any reduce: the fingerprint is of the mesh as Build leaves it
     ob[PROP] = json.dumps({"version": 2, "name": name, "plane": plane, "size": size, "res": res,
                            "pieces": p.get("pieces", []), "walls": walls, "surfaces": p.get("surfaces") or {},
-                           "faces": p.get("faces") or {}})
+                           "faces": p.get("faces") or {}, "model": model})
     return "built %r on the %s plane: %d outline%s%s, %d %s, %.2f m across%s" % (
         name, plane, outer, "" if outer == 1 else "s",
         (" with %d hole%s" % (holes, "" if holes == 1 else "s")) if holes else "", n, "faces" if use_walls else "triangles", size,
-        (", with walls (flat parts %.2f m)" % float(walls.get("flat", 0.3))) if use_walls else "") + reduced
+        (", with walls (flat parts %.2f m)" % float(walls.get("flat", 0.3))) if use_walls else "") + on_model + reduced
 
 
 def op_get(p):
@@ -570,12 +745,13 @@ def op_get(p):
 
 
 def _state():
-    return {"names": sorted(o.name for o in canvas_objects())}
+    return {"names": sorted(o.name for o in canvas_objects()),
+            "models": sorted(o.name for o in bpy.data.objects if o.type == "MESH" and PROP not in o.keys())[:300]}
 
 
-OPS.update({"canvas_build": op_build, "canvas_get": op_get, "canvas_outline": op_outline})
+OPS.update({"canvas_build": op_build, "canvas_get": op_get, "canvas_outline": op_outline, "canvas_model_view": op_model_view})
 EXTRA_STATE["canvas"] = _state
-core.NEEDS_NO_MESH.update({"canvas_build", "canvas_get", "canvas_outline"})
-core.NO_UNDO.update({"canvas_get", "canvas_outline"})
+core.NEEDS_NO_MESH.update({"canvas_build", "canvas_get", "canvas_outline", "canvas_model_view"})
+core.NO_UNDO.update({"canvas_get", "canvas_outline", "canvas_model_view"})
 core.QUIET_OPS.add("canvas_outline")         # the page asks for it after each change to the drawing
 core.SLOW_OPS["canvas_build"] = "Building the canvas"

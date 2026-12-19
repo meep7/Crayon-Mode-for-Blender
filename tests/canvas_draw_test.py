@@ -218,6 +218,35 @@ nq = sum(1 for f in qo.data.polygons if len(f.vertices) == 4)
 check(solid_check(qo)[0] and nq > len(qo.data.polygons) * 0.2, "Quads joins triangles into quads where they fit (%d of %d faces), still closed" % (nq, len(qo.data.polygons)))
 for nm in ("dense", "fewer", "quads"):
     bpy.data.objects.remove(bpy.data.objects[nm])
+# step 7: wall shape. A round top with 0.1 m of curve: the outer wall's rim leans in 0.1 m, the hole's rim leans out 0.1 m
+roundp = [1 - math.sqrt(1 - (i / 31) ** 2) for i in range(32)]
+
+
+def rim(o, h):          # the walls' top and bottom edges: points at that height on a vertical-ish wall face
+    bm = bmesh.new()
+    bm.from_mesh(o.data)
+    pts = [math.hypot(v.co.x, v.co.y) for v in bm.verts if abs(v.co.z - h) < 1e-4
+           and any(abs(f.normal.z) < 0.9 for f in v.link_faces)]
+    bm.free()
+    return min(pts), max(pts)
+
+
+for apply_to, want_in, want_out in (("all", 22 / 64 + 0.1, 50 / 64 - 0.1), ("outer", 22 / 64, 50 / 64 - 0.1)):
+    cd.op_build({"name": "curved", "plane": "top", "size": 2.0, "res": res, "solid": b64(ring), "replace_edits": True,
+                 "walls": {"on": True, "flat": 0.3, "top": 1.0, "shape": {"profile": roundp, "depth": 0.1, "apply": apply_to}}})
+    co = bpy.data.objects["curved"]
+    lo_r, hi_r = rim(co, 0.3)
+    b_lo, b_hi = rim(co, 0.0)
+    check(solid_check(co)[0] and abs(hi_r - want_out) < 0.02 and abs(lo_r - want_in) < 0.02 and abs(b_hi - 50 / 64) < 0.02,
+          "Round top, applied to %s walls: the rim is at %.2f to %.2f m (want %.2f to %.2f), the base stays at %.2f m, closed" % (
+              apply_to, lo_r, hi_r, want_in, want_out, b_hi))
+try:
+    cd.op_build({"name": "curved", "plane": "top", "size": 2.0, "res": res, "solid": b64(ring), "replace_edits": True,
+                 "walls": {"on": True, "flat": 0.3, "top": 1.0, "shape": {"profile": roundp, "depth": 0.3, "apply": "all"}}})
+    check(False, "a curve too deep for the shape is refused")
+except RuntimeError as e:
+    check("too deep" in str(e), "a curve too deep for the shape is refused: " + str(e)[:90])
+bpy.data.objects.remove(bpy.data.objects["curved"])
 o2 = json.loads(cd.op_outline({"res": res, "solid": b64(ring)}))
 st = o2["outers"][0][0]
 check(len(o2["outers"]) == 1 and len(o2["holes"]) == 1 and st[0] == min(q[0] for q in o2["outers"][0]),
@@ -228,6 +257,32 @@ ys = [v.co.y for v in bpy.data.objects["walled front"].data.vertices]
 check(abs(min(ys) + 0.4) < 1e-4 and abs(max(ys)) < 1e-4, "on the front plane the walls rise toward the viewer (-Y)")
 for o in list(bpy.data.objects):
     bpy.data.objects.remove(o)
+
+# step 9 in Blender: a plate built on a sphere sits on its surface, its walls outward
+bme = bmesh.new()
+bmesh.ops.create_uvsphere(bme, u_segments=48, v_segments=24, radius=1.0)
+bme.to_mesh(bpy.data.meshes.new("ball"))
+bme.free()
+ball = bpy.data.objects.new("Ball", bpy.data.meshes["ball"])
+bpy.context.scene.collection.objects.link(ball)
+ball.location = (0.5, 0.0, 0.0)
+bpy.context.view_layer.update()
+disc = np.hypot(np.mgrid[0:256, 0:256][1] - 128 + .5, np.mgrid[0:256, 0:256][0] - 128 + .5) < 30
+for plane, axis, sign in (("top", 2, 1), ("front", 1, -1)):
+    view = json.loads(cd.op_model_view({"name": "Ball", "plane": plane, "res": 256}))
+    msg = cd.op_build({"name": "plate " + plane, "plane": plane, "size": view["size"], "res": 256, "solid": b64(disc),
+                       "walls": {"on": True, "flat": 0.05, "top": 1.0}, "model": {"name": "Ball", "centre": view["centre"]}})
+    po = bpy.data.objects["plate " + plane]
+    dist = [math.dist(v.co, (0.5, 0, 0)) for v in po.data.vertices]
+    check(solid_check(po)[0] and min(dist) > 0.99 and max(dist) < 1.052 and all(v.co[axis] * sign > 0 for v in po.data.vertices),
+          "a plate drawn on a sphere from the %s sits on its surface, 5 cm thick, closed (%.3f to %.3f m from its centre): %s" % (
+              plane, min(dist), max(dist), msg[-25:]))
+    bpy.data.objects.remove(po)
+try:
+    cd.op_model_view({"name": "nothing here", "plane": "top"})
+    check(False, "an unknown model is refused")
+except RuntimeError as e:
+    check("no model called" in str(e), "an unknown model is refused: " + str(e)[:60])
 
 # ------------------------------------------------------------------ the page, with the mouse
 core.start(open_browser=False)
@@ -385,6 +440,17 @@ def browse():
         out["hole_strip"] = pg.evaluate("(()=>{const a=CV.walls.strips['h0']||[];const d=a.filter(v=>v!=null);return [d.length,Math.min(...d)]})()")
         build()
         out["hole_build"] = pg.inner_text("#cvInfo")
+        # step 7 in the page: Round top with 0.15 m of curve on every wall
+        pg.query_selector("#cvProf").scroll_into_view_if_needed()
+        pg.click("#cvProfRound")
+        pg.fill("#cvDepth", "0.15")
+        pg.dispatch_event("#cvDepth", "change")
+        out["prof"] = pg.evaluate("(()=>{const f=cvProfFilled();return f?[f[0],f[31]]:null})()")
+        if os.environ.get("SHOTS"):
+            pg.query_selector("#cvShape").screenshot(path=os.path.join(os.environ["SHOTS"], "canvas_shape.png"))
+        build()
+        out["curved_info"] = pg.inner_text("#cvInfo")
+        out["curved_top"] = None
         # step 5 in the page: paint a raised patch on the top, push the bottom down, build, then check it loads back
         sc = pg.query_selector("#cvSurf")
         sc.scroll_into_view_if_needed()
@@ -414,6 +480,53 @@ def browse():
         pg.click("#cvLoadBtn")
         time.sleep(1.5)
         out["surf_loaded"] = pg.evaluate("[CV.surf.top?CV.surf.top.filter(v=>v>0.01).length:0, CV.surf.bottom?CV.surf.bottom.filter(v=>v>0.01).length:0]")
+        # step 9 in the page: pick the sphere, draw a disc on its view, build it onto the surface
+        pg.click("#cvClear")
+        pg.select_option("#cvModel", "Ball")
+        pg.click("#cvModelBtn")
+        for _ in range(40):
+            if pg.evaluate("!!CV.model"):
+                break
+            time.sleep(0.25)
+        out["model"] = pg.evaluate("CV.model?[CV.model.name,+CV.model.size.toFixed(2),$('cvSize').disabled,cvModelCv.width]:null")
+        if os.environ.get("SHOTS"):
+            tool("circle")
+            drag((98, 98), (158, 158))
+            tool("fill")
+            click(128, 128)
+            pg.query_selector("#cvCanvas").screenshot(path=os.path.join(os.environ["SHOTS"], "canvas_model.png"))
+        else:
+            tool("circle")
+            drag((98, 98), (158, 158))
+            tool("fill")
+            click(128, 128)
+        pg.fill("#cvName", "ball plate")
+        build()
+        out["model_build"] = pg.inner_text("#cvInfo")
+        pg.click("#cvModelBtn")
+        out["model_off"] = pg.evaluate("[CV.model, $('cvSize').disabled]")
+        # step 8: a disc with a drawn strip and a painted spot, then the circle made bigger, under each choice
+        def disc_setup(mode):
+            pg.click("#cvClear")
+            tool("circle")
+            drag((64, 64), (192, 192))
+            tool("fill")
+            click(128, 128)
+            time.sleep(1.2)
+            pg.evaluate("""(()=>{CV.walls.strips={'0':new Array(STRIP_N).fill(0.5)};const a=new Float32Array(CV.res*CV.res);
+              for(let y=124;y<132;y++)for(let x=146;x<154;x++)a[y*CV.res+x]=0.6;CV.surf={top:a,bottom:null};cvWallsDraw()})()""")
+            pg.select_option("#cvFollow", mode)
+            tool("select")
+            click(192, 128)
+            drag((192, 192), (224, 224))
+            time.sleep(1.5)
+            return pg.evaluate("""(()=>{const a=CV.walls.strips['0'],t=CV.surf.top;let sx=0,n=0;
+              if(t)for(let i=0;i<t.length;i++)if(t[i]>0.3){sx+=i%CV.res;n++}
+              return [a?a.filter(v=>v!=null).length:0, t?Math.round(sx/Math.max(1,n)):null, CV.pieces[0].x1]})()""")
+        out["follow_keep"] = disc_setup("keep")
+        out["follow_stretch"] = disc_setup("stretch")
+        out["follow_clear"] = disc_setup("clear")
+        pg.select_option("#cvFollow", "stretch")
         # step 2: Cut by border, a triangle cut by a circle
         pg.click("#cvClear")
         tool("circle")
@@ -484,9 +597,11 @@ hs = out.get("hole_strip") or [0, 0]
 check(hs[0] > 450 and hs[1] > 0.8, "drawing on the hole's strip sets its own heights (%s)" % hs)
 ob = bpy.data.objects.get("top-down donut")
 if ob is not None:
-    inner = [v.co.z for v in ob.data.vertices if v.co.z > 0.01 and abs(math.hypot(v.co.x, v.co.y) - 40 / 128) < 0.025]   # the hole's wall
-    hi = sum(1 for z in inner if abs(z - 1.35) < 0.02) / max(1, len(inner))   # drawn at 0.9 of a 1.5 m strip; the undrawn ends copy the outer wall
-    check(hi > 0.85 and solid_check(ob)[0], "Build gives the hole's wall its drawn height (%.0f%% of it at 1.35 m), closed" % (hi * 100))
+    # (read at the end of the run: by then the page has also curved this wall, so its rim sits up to 0.15 m out from the hole)
+    inner = [v.co.z for v in ob.data.vertices if v.co.z > 0.01 and math.hypot(v.co.x, v.co.y) < 40 / 128 + 0.17]
+    check(inner and abs(max(inner) - 1.35) < 0.03 and solid_check(ob)[0], "Build gives the hole's wall its drawn height (%.2f m), closed" % max(inner or [0]))
+check(out.get("prof") == [0, 1], "Round top sets a profile from straight at the bottom to fully in at the top (%s)" % out.get("prof"))
+check("built 'top-down donut'" in out.get("curved_info", ""), "the curved donut builds: " + out.get("curved_info", "")[:90])
 check("from 0.30" in out.get("surf_info0", "") or "flat at" in out.get("surf_info0", "") or " to " in out.get("surf_info0", ""),
       "the height map view shows the top's heights before painting: " + out.get("surf_info0", ""))
 pt = out.get("painted") or [0, 0]
@@ -497,6 +612,23 @@ if ob is not None:
     check(solid_check(ob)[0] and min(zs) < -0.001, "the painted donut builds closed, its bottom pushed down (lowest %.3f m): %s" % (min(zs), out.get("surf_build", "")))
 sl = out.get("surf_loaded") or [0, 0]
 check(sl[0] > 100 and sl[1] > 10, "Load brings back both painted surfaces (%s)" % sl)
+mo = out.get("model") or [None, 0, False, 0]
+check(mo[0] == "Ball" and abs(mo[1] - 2.2) < 0.01 and mo[2] and mo[3] == 256,
+      "Use it on the sphere loads its view as the background and sets the canvas to fit it (%s)" % mo)
+pl = bpy.data.objects.get("ball plate")
+if pl is not None:
+    dist = [math.dist(v.co, (0.5, 0, 0)) for v in pl.data.vertices]
+    check("on Ball" in out.get("model_build", "") and min(dist) > 0.99 and solid_check(pl)[0],
+          "Build in the page puts the disc onto the sphere (%.3f to %.3f m from its centre): %s" % (min(dist), max(dist), out.get("model_build", "")[:80]))
+else:
+    check(False, "Build in the page puts the disc onto the sphere: " + out.get("model_build", ""))
+check(out.get("model_off") == [None, False], "Stop goes back to a plain canvas")
+fk, fs, fc = out.get("follow_keep") or [0, 0, 0], out.get("follow_stretch") or [0, 0, 0], out.get("follow_clear") or [1, 1, 0]
+check(fk[2] > 200 and 350 < fk[0] < 450 and fk[1] == 150,
+      "Keep their size: a bigger circle leaves blank wall at the end of the strip (%d of 512 drawn) and the painting in place (x %s)" % (fk[0], fk[1]))
+check(fs[0] == 512 and fs[1] is not None and 165 <= fs[1] <= 178,
+      "Stretch to fit: the strip still covers the whole wall and the painted spot moves with the shape (x %s, about 171)" % fs[1])
+check(fc[0] == 0 and fc[1] is None, "Clear them: the strip and the painting are cleared (%s)" % fc[:2])
 check(out.get("cut_sel") == "tri" and out.get("cut_stage") == "keep", "select a triangle, Cut by border, click the circle: the halves are shown (%s, %s)" % (out.get("cut_sel"), out.get("cut_stage")))
 c = out.get("cut") or [None, 0, 1, 1]
 check(c[0] == "cut" and c[1] > 50 and c[2] == 0 and not c[3], "clicking inside keeps only the part inside the circle (%s)" % c)
