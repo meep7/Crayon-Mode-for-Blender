@@ -281,20 +281,86 @@ def strip_height(strip, frac, flat):
     return a + (b - a) * (x - int(x))
 
 
-def build_walls(me, loops, res, size, plane, walls):
-    """a closed solid: the flat outline at the bottom, walls up to each point's height, and a top that slopes straight between
-    them. Outer outlines take their strip's heights (key "0", "1", ...). A hole takes its own strip (key "h0", "h1", ... in
-    canonical order); wherever its strip isn't drawn it copies its outer outline's height at the same fraction round, stretched
-    to its length, as the design says for an undrawn hole strip."""
+GRID = 3                # px between the surface's inner points (more points means finer painted detail)
+
+
+def decode_paint(b64, res):
+    """a painted surface from the page: int8 per pixel, -127..127 = -1..1 of Strip top (darker lowers, brighter raises)"""
+    if not b64:
+        return None
+    raw = zlib.decompress(base64.b64decode(b64))
+    if len(raw) != res * res:
+        raise RuntimeError("the painted surface is %d pixels, expected %d" % (len(raw), res * res))
+    return np.frombuffer(raw, dtype=np.int8).reshape(res, res).astype(np.float64) / 127.0
+
+
+def blend(points, bpts, bh):
+    """the height between the walls at each point: every wall point around it counts, weighted by 1 / distance squared
+    (the design's rule; the page's height map view uses the same)"""
+    out = np.empty(len(points))
+    for k in range(0, len(points), 2048):
+        P = points[k:k + 2048]
+        d2 = ((P[:, None, :] - bpts[None, :, :]) ** 2).sum(-1) + 1e-6
+        w = 1.0 / d2
+        out[k:k + 2048] = (w * bh[None, :]).sum(1) / w.sum(1)
+    return out
+
+
+def sample_paint(paint, pts):
+    if paint is None:
+        return np.zeros(len(pts))
+    r = paint.shape[0]
+    x = np.clip(pts[:, 0].astype(int), 0, r - 1)
+    y = np.clip(pts[:, 1].astype(int), 0, r - 1)
+    return paint[y, x]
+
+
+def inside_triangles(fo, orig_v, edges):
+    """the triangles of a full triangulation that lie inside the shape, found exactly: walk from the triangulation's rim
+    (outside) across shared edges, flipping inside/outside each time an outline edge is crossed. (Testing each triangle's
+    centre against the outlines misjudges slivers that hug an outline.)"""
+    cons = {tuple(sorted(e)) for e in edges}
+    tris = []
+    for f in fo:
+        ids = [orig_v[k][0] if orig_v[k] else None for k in f]
+        tris.append(ids if None not in ids and len(ids) == 3 else None)
+    by_edge = {}
+    for t, ids in enumerate(tris):
+        if ids:
+            for k in range(3):
+                by_edge.setdefault(tuple(sorted((ids[k], ids[(k + 1) % 3]))), []).append(t)
+    side = [None] * len(tris)
+    queue = []
+    for e, ts in by_edge.items():
+        if len(ts) == 1 and side[ts[0]] is None:            # on the rim: outside, unless the rim edge is itself an outline
+            side[ts[0]] = 1 if e in cons else 0
+            queue.append(ts[0])
+    while queue:
+        t = queue.pop()
+        ids = tris[t]
+        for k in range(3):
+            e = tuple(sorted((ids[k], ids[(k + 1) % 3])))
+            for u in by_edge[e]:
+                if u != t and side[u] is None:
+                    side[u] = side[t] ^ (1 if e in cons else 0)
+                    queue.append(u)
+    return [tris[t] for t in range(len(tris)) if side[t] == 1]
+
+
+def build_walls(me, loops, res, size, plane, walls, mask=None, paint_top=None, paint_bottom=None):
+    """a closed solid: walls round every outline up to each point's height, a top surface between them and a bottom.
+    Outer outlines take their strip's heights (key "0", "1", ...). A hole takes its own strip (key "h0", "h1", ... in canonical
+    order); wherever its strip isn't drawn it copies its outer outline's height at the same fraction round, as the design says.
+    The top's inner points (every GRID px inside the shape) get the walls' blend plus the top painting; the bottom's get the
+    bottom painting, downward. Without painting both stay as the blend and flat."""
+    from mathutils import geometry, Vector
     outers, holes = canonical(loops)
     flat = float(walls.get("flat", 0.3))
     top = float(walls.get("top", 1.0))
     strips = walls.get("strips") or {}
     eps = 0.001
-    nrm = {"top": (0, 0, 1), "front": (0, -1, 0), "side": (1, 0, 0)}[plane]
-    bm = bmesh.new()
-    bottom_edges = []
-    rings = []
+    nrm = np.asarray({"top": (0, 0, 1), "front": (0, -1, 0), "side": (1, 0, 0)}[plane], dtype=float)
+    rings = []                                         # (boundary px points, heights in m)
     for idx, lp in enumerate(outers + holes):
         outer = idx < len(outers)
         owner = strips.get(str(idx if outer else lp["in"]))
@@ -305,31 +371,63 @@ def build_walls(me, loops, res, size, plane, walls):
         _, L = resample(lp["pts"], 8)
         n = max(32, min(2048, int(L * res / 256 * 1.5)))
         pts, _ = resample(lp["pts"], n)
-        co = to_world(pts, res, size, plane)
-        if outer:
-            hs = [max(eps, strip_height(own, i / n, flat / top) * top) for i in range(n)]
-        else:
-            hs = [max(eps, strip_height(own, i / n, outer_frac) * top) for i in range(n)]
-        lo = [bm.verts.new(tuple(c)) for c in co]
-        hi = [bm.verts.new(tuple(c + np.asarray(nrm) * h)) for c, h in zip(co, hs)]
+        under = (flat / top) if outer else outer_frac
+        hs = np.array([max(eps, strip_height(own, i / n, under) * top) for i in range(n)])
+        rings.append((pts, hs))
+    bpts = np.vstack([r[0] for r in rings])
+    bh = np.concatenate([r[1] for r in rings])
+    # inner points: on a grid, inside the shape, not too close to an outline
+    inner = np.zeros((0, 2))
+    if mask is not None:
+        ys, xs = np.nonzero(mask[::GRID, ::GRID])
+        cand = np.stack([xs * GRID + GRID / 2.0, ys * GRID + GRID / 2.0], 1)
+        cand = cand[mask[np.clip(cand[:, 1].astype(int), 0, res - 1), np.clip(cand[:, 0].astype(int), 0, res - 1)]]
+        if len(cand):
+            near = np.full(len(cand), np.inf)
+            for k in range(0, len(bpts), 1024):
+                d2 = ((cand[:, None, :] - bpts[None, k:k + 1024, :]) ** 2).sum(-1)
+                near = np.minimum(near, d2.min(1))
+            inner = cand[near > (GRID * 0.75) ** 2]
+    top_in = blend(inner, bpts, bh) + sample_paint(paint_top, inner) * top if len(inner) else np.zeros(0)
+    top_in = np.maximum(top_in, eps)
+    bot_in = -np.maximum(0.0, sample_paint(paint_bottom, inner)) * top if len(inner) else np.zeros(0)
+    # one triangulation of the outline plus the inner points, used for the top and (reversed) the bottom
+    allpts = np.vstack([bpts, inner]) if len(inner) else bpts
+    edges = []
+    base = 0
+    for pts, _ in rings:
+        n = len(pts)
+        edges += [(base + i, base + (i + 1) % n) for i in range(n)]
+        base += n
+    vo, _, fo, orig_v, _, _ = geometry.delaunay_2d_cdt([Vector((float(x), float(y))) for x, y in allpts], edges, [], 0, 1e-6)
+    keep = inside_triangles(fo, orig_v, edges)
+    world = to_world(allpts, res, size, plane)
+    nb = len(bpts)
+    h_top = np.concatenate([bh, top_in])
+    h_bot = np.concatenate([np.zeros(nb), bot_in])
+    bm = bmesh.new()
+    lo = [bm.verts.new(tuple(world[i] + nrm * h_bot[i])) for i in range(len(allpts))]
+    hi = [bm.verts.new(tuple(world[i] + nrm * h_top[i])) for i in range(len(allpts))]
+    base = 0
+    for pts, _ in rings:
+        n = len(pts)
         for i in range(n):
-            j = (i + 1) % n
-            bottom_edges.append(bm.edges.new((lo[i], lo[j])))
-            bm.faces.new((lo[i], lo[j], hi[j], hi[i]))
-        rings.append((lo, hi))
-    made = bmesh.ops.triangle_fill(bm, use_beauty=True, use_dissolve=False, edges=bottom_edges)
-    lo2hi = {}
-    for lo, hi in rings:
-        for a, b in zip(lo, hi):
-            lo2hi[a] = b
-    for f in [g for g in made["geom"] if isinstance(g, bmesh.types.BMFace)]:
-        bm.faces.new([lo2hi[v] for v in reversed(f.verts)])
+            a, b = base + i, base + (i + 1) % n
+            bm.faces.new((lo[a], lo[b], hi[b], hi[a]))
+        base += n
+    for ids in keep:
+        try:
+            bm.faces.new([hi[i] for i in ids])
+            bm.faces.new([lo[i] for i in reversed(ids)])
+        except ValueError:
+            pass
+    bmesh.ops.delete(bm, geom=[v for v in bm.verts if not v.link_faces], context="VERTS")
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
-    n = len(bm.faces)
+    nf = len(bm.faces)
     bm.to_mesh(me)
     bm.free()
     me.update()
-    return n, len(outers), len(holes)
+    return nf, len(outers), len(holes)
 
 
 def canvas_objects():
@@ -373,14 +471,16 @@ def op_build(p):
             raise RuntimeError("wall heights must be 0 to 1000 m (the strip's top above 0)")
         raw = [simplify(lp, 0.5) for lp in trace(mask)]
         raw = [lp for lp in raw if len(lp) >= 3 and abs(signed_area(lp)) >= 1.0]
-        n, outer, holes = build_walls(ob.data, raw, res, size, plane, walls)
+        surf = p.get("surfaces") or {}
+        n, outer, holes = build_walls(ob.data, raw, res, size, plane, walls, mask,
+                                      decode_paint(surf.get("top"), res), decode_paint(surf.get("bottom"), res))
     else:
         n, outer, holes = build_mesh(ob.data, loops, res, size, plane)
     ob[SIG] = mesh_sig(ob.data)
     if n == 0:
         raise RuntimeError("the filled area is too thin to make faces")
     ob[PROP] = json.dumps({"version": 2, "name": name, "plane": plane, "size": size, "res": res,
-                           "pieces": p.get("pieces", []), "walls": walls})
+                           "pieces": p.get("pieces", []), "walls": walls, "surfaces": p.get("surfaces") or {}})
     return "built %r on the %s plane: %d outline%s%s, %d %s, %.2f m across%s" % (
         name, plane, outer, "" if outer == 1 else "s",
         (" with %d hole%s" % (holes, "" if holes == 1 else "s")) if holes else "", n, "faces" if use_walls else "triangles", size,
