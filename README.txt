@@ -1,4 +1,4 @@
-CRAYON MODE (FOR BLENDER)  -  version 3.21
+CRAYON MODE (FOR BLENDER)  -  version 3.22
 A browser page that mirrors Blender live and lets you shape your model with sliders and your own tools. Blender 4.2 or newer (tested on 5.3).
 
 INSTALL (once)
@@ -50,6 +50,16 @@ BODY COMPOSITION (v3.2) - works on any model
 5. "Apply to mesh" bakes the result (only works if no other shape keys exist).
 Notes: tested in Blender 5.3 (headless and the page in a browser). Extreme settings can still fold a few
 triangles (arm/torso, mouth). Relief amplitudes are first guesses; edit them per group in the table.
+
+NEW IN 3.22: Canvas Draw surfaces (step 5)
+ - A Surfaces section under the walls: pick the top or the bottom and paint its height with Raise, Lower, Smooth and Erase
+   paint (brush size and strength). The height map shows the surface's height as colour, dark blue low to yellow high, with
+   the range in metres underneath. Before painting, the top is the walls blended across: every wall point counts, weighted by
+   1 / distance squared, so rings, stars and L shapes all blend the same way. The bottom is flat until painted; Raise there
+   pushes it further down. Full paint is one Strip top.
+ - Build mesh now puts points inside the top and bottom (every 3 canvas pixels), so painted detail shows in the mesh.
+   The result is still one closed solid.
+ - The painting is kept with the canvas, comes back with Load, and Undo covers it.
 
 NEW IN 3.21: Canvas Draw, Cut by border and a strip for each hole (steps 2 and 4)
  - Cut by border: select a piece, press Cut by border, then click the shape to cut along. The piece shows in two halves,

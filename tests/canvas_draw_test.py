@@ -147,8 +147,9 @@ cd.op_build({"name": "walled", "plane": "top", "size": 2.0, "res": res, "solid":
 
 
 def wall_tops(o):
-    inner = [v.co.z for v in o.data.vertices if v.co.z > 0.01 and math.hypot(v.co.x, v.co.y) < 0.5]     # the hole: r 0.34 m
-    outer = [v.co.z for v in o.data.vertices if v.co.z > 0.01 and math.hypot(v.co.x, v.co.y) > 0.65]    # the outside: r 0.78 m
+    # the tops of the two walls only (the surface between them has its own points): the hole's wall at r 0.34 m, the outside at 0.78 m
+    inner = [v.co.z for v in o.data.vertices if v.co.z > 0.01 and abs(math.hypot(v.co.x, v.co.y) - 22 / 64) < 0.02]
+    outer = [v.co.z for v in o.data.vertices if v.co.z > 0.01 and abs(math.hypot(v.co.x, v.co.y) - 50 / 64) < 0.02]
     return inner, outer
 
 
@@ -159,6 +160,32 @@ cd.op_build({"name": "walled", "plane": "top", "size": 2.0, "res": res, "solid":
              "walls": {"on": True, "flat": 0.3, "top": 1.0, "strips": {"0": [0.6] * 512, "h0": [0.9] * 256 + [None] * 256}}})
 inner, outer = wall_tops(bpy.data.objects["walled"])
 check({round(z, 2) for z in inner} >= {0.9, 0.6}, "undrawn parts of a hole's strip copy the outer wall (heights %s)" % sorted({round(z, 2) for z in inner})[:4])
+# step 5: painted surfaces. A raised patch on the top, a lowered bottom; still closed; heights where they were painted
+def paint64(a):
+    return base64.b64encode(zlib.compress(np.clip(np.round(a * 127), -127, 127).astype(np.int8).tobytes())).decode()
+
+
+ptop = np.zeros((res, res))
+ptop[(np.hypot(x - 64 - 36 + .5, y - 64 + .5) < 8)] = 0.5          # a bump on the ring's right side
+pbot = np.zeros((res, res))
+pbot[ring] = 0.2                                                     # the whole bottom pushed 0.2 of Strip top down
+cd.op_build({"name": "walled", "plane": "top", "size": 2.0, "res": res, "solid": b64(ring), "replace_edits": True,
+             "walls": {"on": True, "flat": 0.3, "top": 1.0}, "surfaces": {"top": paint64(ptop), "bottom": paint64(pbot)}})
+so = bpy.data.objects["walled"]
+ok, vol = solid_check(so)
+bump = [v.co.z for v in so.data.vertices if math.hypot(v.co.x - 36 / 64, v.co.y) < 0.06 and v.co.z > 0.1]
+calm = [v.co.z for v in so.data.vertices if math.hypot(v.co.x + 36 / 64, v.co.y) < 0.06 and v.co.z > 0.1]
+low = min(v.co.z for v in so.data.vertices)
+check(ok, "a painted solid is still closed")
+check(bump and max(bump) > 0.75 and calm and abs(max(calm) - 0.3) < 0.02,
+      "a raised patch on the top rises there only (%.2f m there, %.2f m on the far side)" % (max(bump or [0]), max(calm or [0])))
+check(abs(low + 0.2) < 0.01, "painting the bottom pushes it down (lowest %.2f m)" % low)
+check(abs(vol - ring_area * 0.5) / (ring_area * 0.5) < 0.05, "and the volume grows to match (%.3f m3)" % vol)
+check("surfaces" in json.loads(cd.op_get({"name": "walled"})), "the painting is kept with the canvas")
+cd.op_build({"name": "walled", "plane": "top", "size": 2.0, "res": res, "solid": b64(ring), "replace_edits": True,
+             "walls": {"on": True, "flat": 0.3, "top": 1.0, "strips": {"0": [0.8] * 512, "h0": [0.2] * 512}}})
+mid = [v.co.z for v in bpy.data.objects["walled"].data.vertices if abs(math.hypot(v.co.x, v.co.y) - 36 / 64) < 0.03 and v.co.z > 0.01]
+check(mid and 0.25 < min(mid) and max(mid) < 0.75, "unpainted, the top blends between a 0.8 m outer wall and a 0.2 m hole wall (%.2f to %.2f m)" % (min(mid or [0]), max(mid or [0])))
 o2 = json.loads(cd.op_outline({"res": res, "solid": b64(ring)}))
 st = o2["outers"][0][0]
 check(len(o2["outers"]) == 1 and len(o2["holes"]) == 1 and st[0] == min(q[0] for q in o2["outers"][0]),
@@ -318,6 +345,36 @@ def browse():
         pg.click("#cvBuild")
         time.sleep(3)
         out["hole_build"] = pg.inner_text("#cvInfo")
+        # step 5 in the page: paint a raised patch on the top, push the bottom down, build, then check it loads back
+        sc = pg.query_selector("#cvSurf")
+        sc.scroll_into_view_if_needed()
+        out["surf_info0"] = pg.inner_text("#cvSurfInfo")
+        sb2 = sc.bounding_box()
+        pg.mouse.move(sb2["x"] + sb2["width"] * 200 / 256, sb2["y"] + sb2["height"] * 120 / 256)
+        pg.mouse.down()
+        for i in range(1, 21):
+            pg.mouse.move(sb2["x"] + sb2["width"] * 200 / 256, sb2["y"] + sb2["height"] * (120 + i * 0.8) / 256)
+        pg.mouse.up()
+        out["surf_info1"] = pg.inner_text("#cvSurfInfo")
+        out["painted"] = pg.evaluate("(()=>{const a=CV.surf.top;let n=0,m=0;if(a)for(const v of a){if(v>0.01)n++;m=Math.max(m,v)}return[n,m]})()")
+        pg.select_option("#cvSurfSide", "bottom")
+        sb2 = sc.bounding_box()
+        pg.mouse.move(sb2["x"] + sb2["width"] * 60 / 256, sb2["y"] + sb2["height"] * 128 / 256)
+        pg.mouse.down()
+        pg.mouse.move(sb2["x"] + sb2["width"] * 62 / 256, sb2["y"] + sb2["height"] * 140 / 256)
+        pg.mouse.up()
+        if os.environ.get("SHOTS"):
+            pg.select_option("#cvSurfSide", "top")
+            pg.query_selector("#cvSurfaces").screenshot(path=os.path.join(os.environ["SHOTS"], "canvas_surface.png"))
+        pg.click("#cvBuild")
+        time.sleep(3)
+        out["surf_build"] = pg.inner_text("#cvInfo")
+        pg.click("#cvClear")
+        pg.evaluate("CV.surf={top:null,bottom:null}")
+        pg.select_option("#cvLoad", "top-down donut")
+        pg.click("#cvLoadBtn")
+        time.sleep(1.5)
+        out["surf_loaded"] = pg.evaluate("[CV.surf.top?CV.surf.top.filter(v=>v>0.01).length:0, CV.surf.bottom?CV.surf.bottom.filter(v=>v>0.01).length:0]")
         # step 2: Cut by border, a triangle cut by a circle
         pg.click("#cvClear")
         tool("circle")
@@ -379,7 +436,7 @@ check(ob is not None and "with walls" in out.get("wall_info", ""), "Build mesh w
 if ob is not None:
     ok, vol = solid_check(ob)
     zs = [v.co.z for v in ob.data.vertices]
-    check(ok and max(zs) > 1.0 and min(zs) > -1e-6, "the donut is a closed solid, its walls up to %.2f m (strip top 1.5 m)" % max(zs))
+    check(ok and max(zs) > 1.0, "the donut is a closed solid, its walls up to %.2f m (strip top 1.5 m)" % max(zs))
 check("top-down donut" in (out.get("load_opts") or []), "the built canvas appears in Load a canvas")
 check(out.get("cleared") == 0 and out.get("loaded") == out.get("names") and out.get("loaded_px") == out.get("ring_px"),
       "Load brings back every piece, the fill included")
@@ -388,9 +445,19 @@ hs = out.get("hole_strip") or [0, 0]
 check(hs[0] > 450 and hs[1] > 0.8, "drawing on the hole's strip sets its own heights (%s)" % hs)
 ob = bpy.data.objects.get("top-down donut")
 if ob is not None:
-    inner = [v.co.z for v in ob.data.vertices if v.co.z > 0.01 and math.hypot(v.co.x, v.co.y) < 0.55]
+    inner = [v.co.z for v in ob.data.vertices if v.co.z > 0.01 and abs(math.hypot(v.co.x, v.co.y) - 40 / 128) < 0.025]   # the hole's wall
     hi = sum(1 for z in inner if abs(z - 1.35) < 0.02) / max(1, len(inner))   # drawn at 0.9 of a 1.5 m strip; the undrawn ends copy the outer wall
     check(hi > 0.85 and solid_check(ob)[0], "Build gives the hole's wall its drawn height (%.0f%% of it at 1.35 m), closed" % (hi * 100))
+check("from 0.30" in out.get("surf_info0", "") or "flat at" in out.get("surf_info0", "") or " to " in out.get("surf_info0", ""),
+      "the height map view shows the top's heights before painting: " + out.get("surf_info0", ""))
+pt = out.get("painted") or [0, 0]
+check(pt[0] > 100 and pt[1] > 0.1, "Raise paints the top (%s): %s" % (pt, out.get("surf_info1")))
+ob = bpy.data.objects.get("top-down donut")
+if ob is not None:
+    zs = [v.co.z for v in ob.data.vertices]
+    check(solid_check(ob)[0] and min(zs) < -0.001, "the painted donut builds closed, its bottom pushed down (lowest %.3f m): %s" % (min(zs), out.get("surf_build", "")))
+sl = out.get("surf_loaded") or [0, 0]
+check(sl[0] > 100 and sl[1] > 10, "Load brings back both painted surfaces (%s)" % sl)
 check(out.get("cut_sel") == "tri" and out.get("cut_stage") == "keep", "select a triangle, Cut by border, click the circle: the halves are shown (%s, %s)" % (out.get("cut_sel"), out.get("cut_stage")))
 c = out.get("cut") or [None, 0, 1, 1]
 check(c[0] == "cut" and c[1] > 50 and c[2] == 0 and not c[3], "clicking inside keeps only the part inside the circle (%s)" % c)
