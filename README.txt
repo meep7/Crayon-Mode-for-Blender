@@ -1,4 +1,4 @@
-CRAYON MODE (FOR BLENDER)  -  version 3.23
+CRAYON MODE (FOR BLENDER)  -  version 3.24
 A browser page that mirrors Blender live and lets you shape your model with sliders and your own tools. Blender 4.2 or newer (tested on 5.3).
 
 INSTALL (once)
@@ -50,6 +50,20 @@ BODY COMPOSITION (v3.2) - works on any model
 5. "Apply to mesh" bakes the result (only works if no other shape keys exist).
 Notes: tested in Blender 5.3 (headless and the page in a browser). Extreme settings can still fold a few
 triangles (arm/torso, mouth). Relief amplitudes are first guesses; edit them per group in the table.
+
+NEW IN 3.24: Canvas Draw on models, curved walls, and outline changes (steps 7 to 9)
+ - Draw on a model: pick a mesh under "Draw on a model" and press Use it. The canvas takes the model's frame seen from the
+   chosen side (Plane), sets Size to fit, and shows a shaded view of the model behind the drawing. Build then puts the shape
+   onto the model's surface: each point keeps its place on the canvas, its base goes to where the model is seen from that
+   side, and its height becomes height out from the surface (armour plates, scales, a raised emblem). Points over a gap in
+   the model go to the nearest surface, and the message says how many. Stop goes back to a plain canvas.
+ - Wall shape: draw the wall's cross-section (up = height, right = how far it leans in toward the inside of the shape),
+   or use Straight, Round top (curls the rim over like a real donut) or Slope. Curve depth says how far in metres; Apply to
+   chooses all walls, outer walls or hole walls. A curve too deep for the shape is refused rather than built crossed.
+ - When the outline changes (moving or resizing a shape after drawing on its strip or painting it): Stretch drawings to fit
+   (the default: strips by fraction round the wall, paintings by the shape's bounding box), Keep their size (a longer
+   outline gets blank wall at the end; paintings stay where they were), or Clear them. Undo brings back the old outline and
+   its drawings together.
 
 NEW IN 3.23: Canvas Draw face count (step 6)
  - Faces, next to Build mesh: "Fewest triangles that match" (the default), "Fewest, joined into quads where they fit", or

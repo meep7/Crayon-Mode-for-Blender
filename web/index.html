@@ -156,6 +156,7 @@ table.meas td.d{color:#8d94a5;text-align:right;width:56px}
 <div class="row"><label>Canvas name</label><input type="text" id="cvName" value="Canvas 1" maxlength="60" style="flex:1"></div>
 <div class="row"><label>Plane</label><select id="cvPlane" style="flex:1"><option value="top">Top (seen from above)</option><option value="front">Front</option><option value="side">Side</option></select></div>
 <div class="row"><label>Size across (m)</label><input type="number" id="cvSize" value="2" min="0.01" max="1000" step="0.1" style="flex:1"></div>
+<div class="row"><label>Draw on a model</label><select id="cvModel" style="flex:1;min-width:0"><option value="">(none: a plain canvas)</option></select><button id="cvModelBtn">Use it</button></div>
 <div class="btns" id="cvTools"><button data-t="select">Select</button><button data-t="pencil" class="on">Pencil</button><button data-t="circle">Circle</button><button data-t="tri">Triangle</button><button data-t="rect">Rectangle</button><button data-t="fill">Fill Space</button><button data-t="erase">Erase Space</button></div>
 <div class="btns"><button id="cvCut" title="Cut the selected piece along another shape's border">Cut by border</button></div>
 <div class="row"><label>Line width</label><input type="range" id="cvBrush" min="1" max="12" value="2"><span class="val" id="cvBrushV">2</span></div>
@@ -163,6 +164,8 @@ table.meas td.d{color:#8d94a5;text-align:right;width:56px}
 <div class="hint" id="cvInfo"></div>
 <div id="cvPieces"></div>
 <div id="cvWalls">
+<div class="row"><label>When the outline changes</label><select id="cvFollow" style="flex:1;min-width:0"><option value="stretch">Stretch drawings to fit</option><option value="keep">Keep their size</option><option value="clear">Clear them</option></select></div>
+
 <div class="hint" style="margin-top:8px"><b>Walls.</b> Turn the cube by dragging it; click a face to pick that side. A side is the part of the outline facing that way. Picking any side gives the shape walls: draw their height on the strip below (left to right is round the outline from the marked start). Undrawn parts stay at the flat height.</div>
 <div style="display:flex;gap:10px;align-items:flex-start;margin:6px 0">
 <canvas id="cvCube" width="300" height="300" style="width:130px;height:130px;background:#0f1117;border-radius:6px;cursor:grab;touch-action:none"></canvas>
@@ -175,6 +178,15 @@ table.meas td.d{color:#8d94a5;text-align:right;width:56px}
 <canvas id="cvStrip" width="1024" height="320" style="width:100%;height:auto;aspect-ratio:1024/320;background:#0f1117;border-radius:6px;touch-action:none;cursor:crosshair"></canvas>
 <div class="btns"><button id="cvStripClear">Reset picked sides to the flat height</button></div>
 </div>
+<div id="cvShape">
+<div class="hint" style="margin-top:8px"><b>Wall shape.</b> Draw the wall's cross-section: up is height, right is how far the wall leans in toward the inside of the shape. A straight line up the left side is a straight wall; Round top curves the rim over like a real donut.</div>
+<div style="display:flex;gap:10px;align-items:flex-start;margin:6px 0">
+<canvas id="cvProf" width="256" height="256" style="width:130px;height:130px;background:#0f1117;border-radius:6px;touch-action:none;cursor:crosshair"></canvas>
+<div style="flex:1;min-width:0">
+<div class="row"><label style="flex:0 0 96px">Curve depth (m)</label><input type="number" id="cvDepth" value="0.1" min="0" max="1000" step="0.02" style="flex:1;min-width:0"></div>
+<div class="row"><label style="flex:0 0 96px">Apply to</label><select id="cvApply" style="flex:1;min-width:0"><option value="all">All walls</option><option value="outer">Outer</option><option value="holes">Holes</option></select></div>
+<div class="btns"><button id="cvProfStraight">Straight</button><button id="cvProfRound">Round top</button><button id="cvProfSlope">Slope</button></div>
+</div></div></div>
 <div id="cvSurfaces">
 <div class="hint" style="margin-top:10px"><b>Surfaces.</b> The height map shows the surface's height as colour, low to high. Before you paint, the top is the walls blended across. Paint to change it: Raise brightens (higher), Lower darkens (lower). The bottom is flat until you paint it; Raise there pushes it further down. Surfaces build with the walls.</div>
 <div class="row"><label>Paint on</label><select id="cvSurfSide" style="flex:1"><option value="top">Top surface</option><option value="bottom">Bottom surface</option></select></div>
@@ -974,7 +986,7 @@ function cvDraw(){
   cvOX.putImageData(img,0,0);cvX.clearRect(0,0,cvC.width,cvC.height);
   const S=cvC.width/R;cvX.strokeStyle='#1f2330';cvX.lineWidth=1;cvX.beginPath();
   for(let g=32;g<R;g+=32){cvX.moveTo(g*S+.5,0);cvX.lineTo(g*S+.5,cvC.height);cvX.moveTo(0,g*S+.5);cvX.lineTo(cvC.width,g*S+.5)}cvX.stroke();
-  cvX.imageSmoothingEnabled=false;cvX.drawImage(cvOff,0,0,cvC.width,cvC.height);
+  cvX.imageSmoothingEnabled=false;if(CV.model&&cvModelCv.width)cvX.drawImage(cvModelCv,0,0,cvC.width,cvC.height);cvX.drawImage(cvOff,0,0,cvC.width,cvC.height);
   const p=CV.pieces.find(q=>q.id===CV.sel);
   if(p){const b=cvBox(p);cvX.strokeStyle='#ffd479';cvX.setLineDash([5,4]);cvX.strokeRect(b[0]*S,b[1]*S,(b[2]-b[0])*S,(b[3]-b[1])*S);cvX.setLineDash([]);
     if(p.x0!==undefined){cvX.fillStyle='#ffd479';for(const[x,y]of[[b[0],b[1]],[b[2],b[1]],[b[0],b[3]],[b[2],b[3]]])cvX.fillRect(x*S-4,y*S-4,8,8)}}
@@ -1092,7 +1104,7 @@ cvC.addEventListener('pointerup',()=>{const D=CV.drag;CV.drag=null;if(!D)return;
 document.querySelectorAll('#cvTools button').forEach(b=>b.onclick=()=>{CV.tool=b.dataset.t;document.querySelectorAll('#cvTools button').forEach(c=>c.classList.toggle('on',c===b));
   cvC.style.cursor=CV.tool==='select'?'default':'crosshair';cvInfo()});
 $('cvBrush').oninput=()=>{$('cvBrushV').textContent=$('cvBrush').value;const p=CV.pieces.find(q=>q.id===CV.sel);if(p&&p.kind!=='fill'){p.w=+$('cvBrush').value;delete p._m;cvDraw()}};
-$('cvUndo').onclick=()=>{const s=CV.undo.pop();if(!s){cvInfo('Nothing to undo.');return}CV.pieces=s.pieces;CV.next=s.next;if(s.surf)CV.surf=s.surf;if(s.walls){CV.walls=s.walls;$('cvFlat').value=CV.walls.flat;$('cvTop').value=CV.walls.top}cvWallsDraw();if(!CV.pieces.some(p=>p.id===CV.sel))CV.sel=null;cvRedraw()};
+$('cvUndo').onclick=()=>{const s=CV.undo.pop();if(!s){cvInfo('Nothing to undo.');return}CV.pieces=s.pieces;CV.next=s.next;if(s.surf)CV.surf=s.surf;if(s.walls){CV.walls=s.walls;$('cvFollow').value=CV.walls.follow||'stretch';cvShapeShow();$('cvFlat').value=CV.walls.flat;$('cvTop').value=CV.walls.top}cvWallsDraw();if(!CV.pieces.some(p=>p.id===CV.sel))CV.sel=null;cvRedraw()};
 $('cvClear').onclick=()=>{if(!CV.pieces.length)return;cvPush();CV.pieces=[];CV.sel=null;cvInfo('Cleared. Undo brings it back.');cvRedraw()};
 function cvRle(m){const o=[];let v=0,n=0;for(let i=0;i<m.length;i++){if(m[i]!==v){o.push(n);v=m[i];n=0}n++}o.push(n);return o}
 function cvUnrle(r,len){const m=new Uint8Array(len);let i=0,v=0;for(const n of r){if(v)m.fill(1,i,i+n);i+=n;v^=1}return m}
@@ -1105,8 +1117,9 @@ $('cvBuild').onclick=async()=>{
   const solid=cvSolid();if(!solid.some(v=>v)){cvInfo('Nothing is filled yet: draw a closed outline and use Fill Space inside it.');return}
   const j=await api('canvas_build',{name:$('cvName').value.trim()||'Canvas',plane:$('cvPlane').value,size:+$('cvSize').value||2,res:CV.res,
     solid:await cvDeflate64(solid),pieces:cvSave(),replace_edits:$('cvReplace').checked,
-    walls:{on:cvWallsOn(),sides:CV.walls.sides,flat:+CV.walls.flat,top:+CV.walls.top,strips:CV.walls.strips},
+    walls:{on:cvWallsOn(),sides:CV.walls.sides,flat:+CV.walls.flat,top:+CV.walls.top,strips:CV.walls.strips,shape:cvShapeOut(),shapeDraw:cvShape()},
     surfaces:{top:await cvSurfPack('top'),bottom:await cvSurfPack('bottom')},
+    model:CV.model?{name:CV.model.name,centre:CV.model.centre}:null,
     faces:{reduce:$('cvFaces').value!=='all',quads:$('cvFaces').value==='quads',detail:+$('cvDetail').value||0.3}});
   if(j.ok)cvInfo(j.message)};
 $('cvLoadBtn').onclick=async()=>{const name=$('cvLoad').value;if(!name)return;
@@ -1117,8 +1130,9 @@ $('cvLoadBtn').onclick=async()=>{const name=$('cvLoad').value;if(!name)return;
   CV.pieces=(d.pieces||[]).map(q=>{const p=Object.assign({},q);if(q.kind==='fill'||q.kind==='cut'){p.mask=cvUnrle(q.rle,CV.res*CV.res);delete p.rle}return p});
   CV.next=CV.pieces.reduce((a,p)=>Math.max(a,p.id+1),1);CV.sel=null;
   $('cvName').value=d.name;$('cvPlane').value=d.plane;$('cvSize').value=d.size;
-  CV.walls=Object.assign({sides:{},strips:{},flat:0.3,top:1},d.walls||{});delete CV.walls.on;$('cvFlat').value=CV.walls.flat;$('cvTop').value=CV.walls.top;CV.loop='0';
+  CV.walls=Object.assign({sides:{},strips:{},flat:0.3,top:1},d.walls||{});if(CV.walls.shapeDraw){CV.walls.shape=CV.walls.shapeDraw;delete CV.walls.shapeDraw}$('cvFollow').value=CV.walls.follow||'stretch';delete CV.walls.on;$('cvFlat').value=CV.walls.flat;$('cvTop').value=CV.walls.top;CV.loop='0';cvShapeShow();
   const sf=d.surfaces||{};CV.surf={top:await cvSurfUnpack(sf.top),bottom:await cvSurfUnpack(sf.bottom)};
+  if(d.model&&d.model.name)await cvUseModel(d.model.name);else await cvUseModel('');
   const fc=d.faces||{};$('cvFaces').value=fc.quads?'quads':(fc.reduce?'tris':(d.faces?'all':'tris'));if(fc.detail)$('cvDetail').value=fc.detail;cvDetailShow();cvInfo('Loaded '+d.name+'.');cvRedraw()};
 // ---- Walls: the cube picker and the wall strip (Canvas Draw step 3). Blender traces the outlines (canvas_outline) so the page and
 // the build agree on where each outline starts and which way it runs. A strip is STRIP_N heights round one outer outline, as a
@@ -1148,7 +1162,8 @@ function cvAskOutline(){clearTimeout(cvOutTimer);cvOutTimer=setTimeout(async()=>
   const b=await cvDeflate64(solid);if(b===cvOutKey)return;cvOutKey=b;
   try{const r=await fetch('/api/cmd?t='+TOKEN,{method:'POST',headers:{'X-Token':TOKEN,'Content-Type':'application/json'},body:JSON.stringify({op:'canvas_outline',res:CV.res,solid:b})});
     const j=await r.json();if(!j.ok)return;const d=JSON.parse(j.message);
-    CV.out={outers:d.outers.map(cvSamples),holes:d.holes.map(h=>({smp:cvSamples(h.pts),in:h.in}))};if(!cvLoopSmp(CV.loop))CV.loop='0'}catch(e){return}
+    CV.out={outers:d.outers.map(cvSamples),holes:d.holes.map(h=>({smp:cvSamples(h.pts),in:h.in}))};if(!cvLoopSmp(CV.loop))CV.loop='0';
+    if(typeof cvFollowOutline==='function')cvFollowOutline()}catch(e){return}
   const sel=$('cvLoop');sel.innerHTML='';const no=CV.out.outers.length;
   CV.out.outers.forEach((_,i)=>{const o=document.createElement('option');o.value=String(i);o.textContent=no>1?'Outline '+(i+1)+' (outer wall)':'Outer wall';sel.appendChild(o)});
   CV.out.holes.forEach((h,i)=>{const o=document.createElement('option');o.value='h'+i;o.textContent='Hole '+(i+1)+(no>1?' in outline '+(h.in+1):'')+' (wall round it)';sel.appendChild(o)});
@@ -1265,12 +1280,79 @@ async function cvSurfUnpack(b64){if(!b64)return null;const bin=atob(b64),u=new U
 function cvDetailShow(){const mm=(+$('cvSize').value||2)*(+$('cvDetail').value||0.3)*10;$('cvDetailMM').textContent=(mm<10?mm.toFixed(1):Math.round(mm))+' mm';
   $('cvDetailRow').style.display=$('cvFaces').value==='all'?'none':''}
 $('cvDetail').oninput=cvDetailShow;$('cvSize').addEventListener('input',cvDetailShow);$('cvFaces').onchange=cvDetailShow;cvDetailShow();
-function renderCanvas(st){if(!st)return;const names=(st.names||[]).join('\n');if(names===CV.names)return;CV.names=names;
+// ---- Wall shape (step 7): PROF_N insets from the bottom (index 0) to the top, 0..1 of Curve depth (null = not drawn). Undrawn
+// heights take the nearest drawn ones; nothing drawn means straight walls.
+const PROF_N=32;
+function cvShape(){if(!CV.walls.shape)CV.walls.shape={profile:new Array(PROF_N).fill(null),depth:0.1,apply:'all'};return CV.walls.shape}
+function cvProfFilled(){const a=cvShape().profile,ix=[];a.forEach((v,i)=>{if(v!=null)ix.push(i)});if(!ix.length)return null;
+  return a.map((v,i)=>{if(v!=null)return v;let lo=null,hi=null;for(const k of ix){if(k<i)lo=k;else if(hi==null)hi=k}
+    if(lo==null)return a[hi];if(hi==null)return a[lo];return a[lo]+(a[hi]-a[lo])*(i-lo)/(hi-lo)})}
+function cvProfDraw(){const c=$('cvProf'),x=c.getContext('2d'),W=c.width,H=c.height,m=24;x.clearRect(0,0,W,H);
+  x.strokeStyle='#1f2330';x.lineWidth=1;for(let g=0;g<=4;g++){const gx=m+(W-2*m)*g/4,gy=m+(H-2*m)*g/4;x.beginPath();x.moveTo(gx,m);x.lineTo(gx,H-m);x.moveTo(m,gy);x.lineTo(W-m,gy);x.stroke()}
+  const f=cvProfFilled()||new Array(PROF_N).fill(0),P=i=>[m+(W-2*m)*f[i],H-m-(H-2*m)*i/(PROF_N-1)];
+  x.fillStyle='rgba(76,110,245,.35)';x.beginPath();x.moveTo(W-m,H-m);for(let i=0;i<PROF_N;i++)x.lineTo(...P(i));x.lineTo(W-m,m);x.closePath();x.fill();
+  x.strokeStyle='#ffd479';x.lineWidth=3;x.beginPath();for(let i=0;i<PROF_N;i++)i?x.lineTo(...P(i)):x.moveTo(...P(i));x.stroke();
+  x.fillStyle='#8890a0';x.font='15px sans-serif';x.textAlign='left';x.fillText('outside',2,H-6);x.textAlign='right';x.fillText('inside',W-2,H-6);x.textAlign='center';x.fillText('top',W/2,15)}
+{const c=$('cvProf');let last=null;
+  const at=e=>{const r=c.getBoundingClientRect(),m=24/256;const fx=((e.clientX-r.left)/r.width-m)/(1-2*m),fy=1-((e.clientY-r.top)/r.height-m)/(1-2*m);
+    return[Math.max(0,Math.min(PROF_N-1,Math.round(fy*(PROF_N-1)))),Math.max(0,Math.min(1,fx))]};
+  const put=(a,b)=>{const p=cvShape().profile,n=Math.abs(b[0]-a[0]);for(let s=0;s<=n;s++){const i=a[0]+Math.sign(b[0]-a[0])*s;p[i]=Math.round((n?a[1]+(b[1]-a[1])*s/n:b[1])*1000)/1000}};
+  c.addEventListener('pointerdown',e=>{c.setPointerCapture(e.pointerId);cvPush();last=at(e);put(last,last);cvProfDraw()});
+  c.addEventListener('pointermove',e=>{if(!last)return;const p=at(e);put(last,p);last=p;cvProfDraw()});
+  c.addEventListener('pointerup',()=>{last=null})}
+$('cvProfStraight').onclick=()=>{cvPush();cvShape().profile=new Array(PROF_N).fill(null);cvProfDraw()};
+$('cvProfRound').onclick=()=>{cvPush();cvShape().profile=Array.from({length:PROF_N},(_,i)=>{const t=i/(PROF_N-1);return Math.round((1-Math.sqrt(1-t*t))*1000)/1000});cvProfDraw()};
+$('cvProfSlope').onclick=()=>{cvPush();cvShape().profile=Array.from({length:PROF_N},(_,i)=>Math.round(i/(PROF_N-1)*1000)/1000);cvProfDraw()};
+$('cvDepth').onchange=()=>{cvShape().depth=Math.max(0,+$('cvDepth').value||0)};$('cvApply').onchange=()=>{cvShape().apply=$('cvApply').value};
+function cvShapeOut(){const s=cvShape();return{profile:cvProfFilled(),depth:+s.depth||0,apply:s.apply||'all'}}
+function cvShapeShow(){const s=cvShape();$('cvDepth').value=s.depth;$('cvApply').value=s.apply||'all';cvProfDraw()}
+// ---- When the outline changes (step 8): the strips and the painted surfaces were drawn for an outline; when it changes, they
+// stretch to fit (a strip by fraction round its loop, a painting by the shape's bounding box), keep their size (a strip by
+// distance round its loop, so a longer outline gets blank wall at the end; a painting stays where it was), or are cleared.
+function cvGeom(){if(!CV.out)return null;const len=smp=>{let L=0;for(let i=0;i<smp.length;i++){const a=smp[i],b=smp[(i+1)%smp.length];L+=Math.hypot(b.x-a.x,b.y-a.y)}return L};
+  const g={len:{},box:null};CV.out.outers.forEach((s,i)=>g.len[String(i)]=len(s));CV.out.holes.forEach((h,i)=>g.len['h'+i]=len(h.smp));
+  const R=CV.res,solid=cvSolid();let b=[R,R,0,0];for(let i=0;i<R*R;i++)if(solid[i]){const x=i%R,y=(i/R)|0;if(x<b[0])b[0]=x;if(y<b[1])b[1]=y;if(x+1>b[2])b[2]=x+1;if(y+1>b[3])b[3]=y+1}
+  g.box=b;return g}
+function cvFollowOutline(){const g=cvGeom();if(!g)return;const W=CV.walls,ref=W.ref;W.ref=g;if(!ref)return;
+  const changed=Object.keys(g.len).some(k=>ref.len[k]!=null&&Math.abs(g.len[k]-ref.len[k])>0.5)||g.box.some((v,i)=>Math.abs(v-ref.box[i])>0.5);
+  if(!changed)return;const mode=W.follow||'stretch',hasStrips=Object.values(W.strips).some(a=>a&&a.some(v=>v!=null)),hasPaint=['top','bottom'].some(k=>CV.surf[k]);
+  if(!hasStrips&&!hasPaint)return;
+  if(mode==='clear'){W.strips={};CV.surf={top:null,bottom:null};cvInfo('The outline changed: the strips and the painting were cleared (Undo brings them back).');return}
+  if(mode==='keep'){for(const k of Object.keys(W.strips)){const a=W.strips[k];if(!a||ref.len[k]==null||g.len[k]==null)continue;const r=g.len[k]/ref.len[k];
+      W.strips[k]=a.map((_,i)=>{const j=Math.round(i*r);return j<STRIP_N?a[j]:null})}return}
+  // stretch: strips already go by fraction round the loop; paintings follow the bounding box
+  const R=CV.res,ob=ref.box,nb=g.box,sx=(ob[2]-ob[0])/Math.max(1,nb[2]-nb[0]),sy=(ob[3]-ob[1])/Math.max(1,nb[3]-nb[1]);
+  for(const side of['top','bottom']){const a=CV.surf[side];if(!a)continue;const m=new Float32Array(R*R);
+    for(let y=nb[1];y<nb[3];y++)for(let x=nb[0];x<nb[2];x++){const ox=Math.floor(ob[0]+(x+.5-nb[0])*sx),oy=Math.floor(ob[1]+(y+.5-nb[1])*sy);
+      if(ox>=0&&oy>=0&&ox<R&&oy<R)m[y*R+x]=a[oy*R+ox]}CV.surf[side]=m}}
+$('cvFollow').onchange=()=>{CV.walls.follow=$('cvFollow').value};
+// ---- Canvases on a model (step 9): the canvas takes the model's frame seen from the chosen side (its size is set from the model),
+// Blender sends a shaded view of the model as the background, and Build puts the shape onto the model's surface: its base on
+// the surface, its heights outward from it.
+CV.model=null;const cvModelCv=document.createElement('canvas');
+async function cvB64Bytes(b64){const bin=atob(b64),u=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)u[i]=bin.charCodeAt(i);
+  const st=new Blob([u]).stream().pipeThrough(new DecompressionStream('deflate'));return new Uint8Array(await new Response(st).arrayBuffer())}
+async function cvUseModel(name){
+  if(!name){CV.model=null;$('cvSize').disabled=false;$('cvModelBtn').textContent='Use it';$('cvModel').value='';cvInfo();cvRedraw();return}
+  cvInfo('Looking at '+name+' from the '+$('cvPlane').value+'...');
+  const r=await fetch('/api/cmd?t='+TOKEN,{method:'POST',headers:{'X-Token':TOKEN,'Content-Type':'application/json'},body:JSON.stringify({op:'canvas_model_view',name,plane:$('cvPlane').value,res:CV.res})});
+  let j={};try{j=await r.json()}catch(e){}
+  if(!j.ok){cvInfo(j.error||('Could not look at '+name+'.'));return}
+  const d=JSON.parse(j.message),px=await cvB64Bytes(d.img),R=d.res;cvModelCv.width=cvModelCv.height=R;
+  const cx=cvModelCv.getContext('2d'),img=cx.createImageData(R,R);
+  for(let i=0;i<R*R;i++){const v=px[i];if(v){const o=i*4;img.data[o]=v*0.55;img.data[o+1]=v*0.6;img.data[o+2]=v*0.7;img.data[o+3]=255}}
+  cx.putImageData(img,0,0);CV.model={name:d.name,plane:d.plane,size:d.size,centre:d.centre};
+  $('cvSize').value=+d.size.toFixed(3);$('cvSize').disabled=true;$('cvModel').value=d.name;$('cvModelBtn').textContent='Stop';
+  if(typeof cvDetailShow==='function')cvDetailShow();cvInfo('Drawing on '+d.name+' from the '+d.plane+'. Build puts the shape onto its surface.');cvRedraw()}
+$('cvModelBtn').onclick=()=>cvUseModel(CV.model?'':$('cvModel').value);
+$('cvPlane').addEventListener('change',()=>{if(CV.model)cvUseModel(CV.model.name)});
+function renderCanvas(st){if(!st)return;{const ms=(st.models||[]).join('\n');if(ms!==CV.mnames){CV.mnames=ms;const sel=$('cvModel'),keep=CV.model?CV.model.name:sel.value;sel.innerHTML='<option value="">(none: a plain canvas)</option>';
+    for(const n of st.models||[]){const o=document.createElement('option');o.value=n;o.textContent=n;sel.appendChild(o)}sel.value=keep}}const names=(st.names||[]).join('\n');if(names===CV.names)return;CV.names=names;
   const sel=$('cvLoad'),keep=sel.value;sel.innerHTML='';
   if(!st.names.length){const o=document.createElement('option');o.value='';o.textContent='(none built yet)';sel.appendChild(o)}
   for(const n of st.names){const o=document.createElement('option');o.value=n;o.textContent=n;sel.appendChild(o)}
   if(st.names.includes(keep))sel.value=keep}
-cvInfo();cvRedraw();cvWallsDraw();
+cvInfo();cvRedraw();cvWallsDraw();cvProfDraw();
 async function poll(){
   const t0=performance.now();let s=null,r=null;
   try{
