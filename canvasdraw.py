@@ -228,7 +228,7 @@ def canonical(loops):
         p = np.roll(p, -k, axis=0)
         out.append({"pts": p, "outer": signed_area(p) < 0})
     outers = sorted([o for o in out if o["outer"]], key=lambda o: (o["pts"][0][0], o["pts"][0][1]))
-    holes = [o for o in out if not o["outer"]]
+    holes = sorted([o for o in out if not o["outer"]], key=lambda o: (o["pts"][0][0], o["pts"][0][1]))
     for h in holes:
         h["in"] = next((i for i, o in enumerate(outers) if _inside(h["pts"][0], o["pts"])), 0)
     return outers, holes
@@ -266,22 +266,26 @@ def op_outline(p):
 
 
 def strip_height(strip, frac, flat):
-    """the wall height at a fraction round the loop: the drawn strip (None = not drawn: the flat height), linear between samples"""
+    """the wall height at a fraction round the loop: the drawn strip (None = not drawn: `flat`, a number or a function of the
+    fraction), linear between samples"""
+    def under(f):
+        return flat(f) if callable(flat) else flat
     if not strip:
-        return flat
+        return under(frac)
     n = len(strip)
     x = (frac % 1.0) * n
     i = int(x) % n
     j = (i + 1) % n
-    a = strip[i] if strip[i] is not None else flat
-    b = strip[j] if strip[j] is not None else flat
+    a = strip[i] if strip[i] is not None else under(i / n)
+    b = strip[j] if strip[j] is not None else under(j / n)
     return a + (b - a) * (x - int(x))
 
 
 def build_walls(me, loops, res, size, plane, walls):
     """a closed solid: the flat outline at the bottom, walls up to each point's height, and a top that slopes straight between
-    them. Outer outlines take their strip's heights; a hole has no strip of its own yet, so it copies its outer outline's strip,
-    stretched to its length (as the design says for an undrawn hole strip)."""
+    them. Outer outlines take their strip's heights (key "0", "1", ...). A hole takes its own strip (key "h0", "h1", ... in
+    canonical order); wherever its strip isn't drawn it copies its outer outline's height at the same fraction round, stretched
+    to its length, as the design says for an undrawn hole strip."""
     outers, holes = canonical(loops)
     flat = float(walls.get("flat", 0.3))
     top = float(walls.get("top", 1.0))
@@ -293,13 +297,19 @@ def build_walls(me, loops, res, size, plane, walls):
     rings = []
     for idx, lp in enumerate(outers + holes):
         outer = idx < len(outers)
-        owner = idx if outer else lp["in"]
-        strip = strips.get(str(owner))
+        owner = strips.get(str(idx if outer else lp["in"]))
+        own = owner if outer else strips.get("h%d" % (idx - len(outers)))
+
+        def outer_frac(f, owner=owner):
+            return strip_height(owner, f, flat / top)
         _, L = resample(lp["pts"], 8)
         n = max(32, min(2048, int(L * res / 256 * 1.5)))
         pts, _ = resample(lp["pts"], n)
         co = to_world(pts, res, size, plane)
-        hs = [max(eps, (strip_height(strip, i / n, flat / top) * top) if strip else flat) for i in range(n)]
+        if outer:
+            hs = [max(eps, strip_height(own, i / n, flat / top) * top) for i in range(n)]
+        else:
+            hs = [max(eps, strip_height(own, i / n, outer_frac) * top) for i in range(n)]
         lo = [bm.verts.new(tuple(c)) for c in co]
         hi = [bm.verts.new(tuple(c + np.asarray(nrm) * h)) for c, h in zip(co, hs)]
         for i in range(n):

@@ -141,6 +141,24 @@ cd.op_build({"name": "walled", "plane": "top", "size": 2.0, "res": res, "solid":
              "walls": {"on": True, "flat": 0.3, "top": 1.0, "strips": {"0": half}}})
 tops = sorted({round(v.co.z, 2) for v in bpy.data.objects["walled"].data.vertices})
 check(0.3 in tops and 0.8 in tops, "undrawn parts of a strip stay at the flat height (heights %s ... %s)" % (tops[:2], tops[-2:]))
+# step 4: a hole's own strip; undrawn parts of it copy the outer wall
+cd.op_build({"name": "walled", "plane": "top", "size": 2.0, "res": res, "solid": b64(ring), "replace_edits": True,
+             "walls": {"on": True, "flat": 0.3, "top": 1.0, "strips": {"h0": [0.9] * 512}}})
+
+
+def wall_tops(o):
+    inner = [v.co.z for v in o.data.vertices if v.co.z > 0.01 and math.hypot(v.co.x, v.co.y) < 0.5]     # the hole: r 0.34 m
+    outer = [v.co.z for v in o.data.vertices if v.co.z > 0.01 and math.hypot(v.co.x, v.co.y) > 0.65]    # the outside: r 0.78 m
+    return inner, outer
+
+
+inner, outer = wall_tops(bpy.data.objects["walled"])
+check(abs(min(inner) - 0.9) < 1e-3 and abs(max(outer) - 0.3) < 1e-3 and solid_check(bpy.data.objects["walled"])[0],
+      "a hole's strip sets the wall round the hole on its own (hole %.2f m, outer %.2f m), still closed" % (min(inner), max(outer)))
+cd.op_build({"name": "walled", "plane": "top", "size": 2.0, "res": res, "solid": b64(ring), "replace_edits": True,
+             "walls": {"on": True, "flat": 0.3, "top": 1.0, "strips": {"0": [0.6] * 512, "h0": [0.9] * 256 + [None] * 256}}})
+inner, outer = wall_tops(bpy.data.objects["walled"])
+check({round(z, 2) for z in inner} >= {0.9, 0.6}, "undrawn parts of a hole's strip copy the outer wall (heights %s)" % sorted({round(z, 2) for z in inner})[:4])
 o2 = json.loads(cd.op_outline({"res": res, "solid": b64(ring)}))
 st = o2["outers"][0][0]
 check(len(o2["outers"]) == 1 and len(o2["holes"]) == 1 and st[0] == min(q[0] for q in o2["outers"][0]),
@@ -281,6 +299,47 @@ def browse():
         out["loaded"] = pg.evaluate("CV.pieces.map(p=>p.name)")
         out["loaded_px"] = pg.evaluate("cvSolid().reduce((a,b)=>a+b,0)")
         out["loaded_walls"] = pg.evaluate("[(CV.walls.strips['0']||[]).filter(v=>v!=null).length, Object.keys(CV.walls.sides).filter(k=>CV.walls.sides[k]).length, CV.walls.top]")
+        # step 4 in the page: pick the hole's wall, draw it high, build
+        time.sleep(0.8)
+        out["loop_opts"] = pg.evaluate("[...$('cvLoop').options].map(o=>o.value)")
+        pg.select_option("#cvLoop", "h0")
+        strip = pg.query_selector("#cvStrip")
+        strip.scroll_into_view_if_needed()
+        sb = strip.bounding_box()
+        hh = sb["height"] * (320 - 40) / 320
+        pg.mouse.move(sb["x"] + 2, sb["y"] + hh * 0.1)
+        pg.mouse.down()
+        for i in range(1, 41):
+            pg.mouse.move(sb["x"] + 2 + i / 40 * (sb["width"] - 4), sb["y"] + hh * 0.1)
+        pg.mouse.up()
+        if os.environ.get("SHOTS"):
+            pg.query_selector("#cvWalls").screenshot(path=os.path.join(os.environ["SHOTS"], "canvas_hole_strip.png"))
+        out["hole_strip"] = pg.evaluate("(()=>{const a=CV.walls.strips['h0']||[];const d=a.filter(v=>v!=null);return [d.length,Math.min(...d)]})()")
+        pg.click("#cvBuild")
+        time.sleep(3)
+        out["hole_build"] = pg.inner_text("#cvInfo")
+        # step 2: Cut by border, a triangle cut by a circle
+        pg.click("#cvClear")
+        tool("circle")
+        drag((28, 28), (228, 228))
+        tool("tri")
+        drag((100, 60), (250, 200))
+        tool("select")
+        click(240, 200)
+        out["cut_sel"] = pg.evaluate("(CV.pieces.find(p=>p.id===CV.sel)||{}).kind")
+        pg.click("#cvCut")
+        click(28, 128)
+        out["cut_stage"] = pg.evaluate("CV.cut&&CV.cut.stage")
+        if os.environ.get("SHOTS"):
+            pg.query_selector("#cvCanvas").screenshot(path=os.path.join(os.environ["SHOTS"], "canvas_cut.png"))
+        click(150, 150)
+        out["cut"] = pg.evaluate("""(()=>{const p=CV.pieces[1],R=CV.res;let far=0,n=0;
+          for(let j=0;j<R*R;j++)if(p.mask&&p.mask[j]){n++;const d=Math.hypot(j%R+.5-128,((j/R)|0)+.5-128);if(d>102)far++}
+          return [p.kind,n,far,CV.cut]})()""")
+        pg.click("#cvUndo")
+        out["cut_undo"] = pg.evaluate("CV.pieces[1].kind")
+        pg.click("#cvUndo")
+        pg.click("#cvUndo")
         try:
             pg.query_selector("#cvCanvas").scroll_into_view_if_needed()
             shots = os.environ.get("SHOTS")
@@ -324,6 +383,18 @@ if ob is not None:
 check("top-down donut" in (out.get("load_opts") or []), "the built canvas appears in Load a canvas")
 check(out.get("cleared") == 0 and out.get("loaded") == out.get("names") and out.get("loaded_px") == out.get("ring_px"),
       "Load brings back every piece, the fill included")
+check(out.get("loop_opts") == ["0", "h0"], "the strip picker offers the outer wall and the wall round the hole (%s)" % out.get("loop_opts"))
+hs = out.get("hole_strip") or [0, 0]
+check(hs[0] > 450 and hs[1] > 0.8, "drawing on the hole's strip sets its own heights (%s)" % hs)
+ob = bpy.data.objects.get("top-down donut")
+if ob is not None:
+    inner = [v.co.z for v in ob.data.vertices if v.co.z > 0.01 and math.hypot(v.co.x, v.co.y) < 0.55]
+    hi = sum(1 for z in inner if abs(z - 1.35) < 0.02) / max(1, len(inner))   # drawn at 0.9 of a 1.5 m strip; the undrawn ends copy the outer wall
+    check(hi > 0.85 and solid_check(ob)[0], "Build gives the hole's wall its drawn height (%.0f%% of it at 1.35 m), closed" % (hi * 100))
+check(out.get("cut_sel") == "tri" and out.get("cut_stage") == "keep", "select a triangle, Cut by border, click the circle: the halves are shown (%s, %s)" % (out.get("cut_sel"), out.get("cut_stage")))
+c = out.get("cut") or [None, 0, 1, 1]
+check(c[0] == "cut" and c[1] > 50 and c[2] == 0 and not c[3], "clicking inside keeps only the part inside the circle (%s)" % c)
+check(out.get("cut_undo") == "tri", "Undo brings the whole triangle back")
 lw = out.get("loaded_walls") or [0, 0, 0]
 check(lw[0] > 450 and lw[1] == 4 and lw[2] == 1.5, "Load brings back the picked sides, the strip and the strip top (%s)" % lw)
 check(not out["errors"], "no page errors: %s" % out["errors"][:3])

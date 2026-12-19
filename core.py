@@ -18,7 +18,7 @@ import numpy as np
 
 from http.server import ThreadingHTTPServer
 
-VERSION = "crayon_v3_20"                    # major_minor; tests/fixes_test.py checks it matches bl_info and the manifest
+VERSION = "crayon_v3_21"                    # major_minor; tests/fixes_test.py checks it matches bl_info and the manifest
 HOST = "127.0.0.1"
 PORT = 8765
 BODY_NAME = "Deosin_Body"

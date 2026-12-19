@@ -157,6 +157,7 @@ table.meas td.d{color:#8d94a5;text-align:right;width:56px}
 <div class="row"><label>Plane</label><select id="cvPlane" style="flex:1"><option value="top">Top (seen from above)</option><option value="front">Front</option><option value="side">Side</option></select></div>
 <div class="row"><label>Size across (m)</label><input type="number" id="cvSize" value="2" min="0.01" max="1000" step="0.1" style="flex:1"></div>
 <div class="btns" id="cvTools"><button data-t="select">Select</button><button data-t="pencil" class="on">Pencil</button><button data-t="circle">Circle</button><button data-t="tri">Triangle</button><button data-t="rect">Rectangle</button><button data-t="fill">Fill Space</button><button data-t="erase">Erase Space</button></div>
+<div class="btns"><button id="cvCut" title="Cut the selected piece along another shape's border">Cut by border</button></div>
 <div class="row"><label>Line width</label><input type="range" id="cvBrush" min="1" max="12" value="2"><span class="val" id="cvBrushV">2</span></div>
 <canvas id="cvCanvas" width="512" height="512" style="width:100%;max-width:340px;height:auto;aspect-ratio:1/1;background:#0f1117;border-radius:6px;touch-action:none;cursor:crosshair"></canvas>
 <div class="hint" id="cvInfo"></div>
@@ -927,7 +928,7 @@ window.addEventListener('unhandledrejection',e=>termOnce('page','unhandled: '+(e
 // pencil strokes and preset outlines are drawn into a mask when needed; Fill Space makes a filled piece from the area an outline
 // closes; Erase Space empties a filled area. Build sends the filled pixels; Blender traces their outlines and fills between them.
 const CV={res:256,pieces:[],tool:'pencil',sel:null,undo:[],next:1,drag:null,names:''};
-const CV_KIND={stroke:'Pencil line',circle:'Circle',tri:'Triangle',rect:'Rectangle',fill:'Filled area'};
+const CV_KIND={stroke:'Pencil line',circle:'Circle',tri:'Triangle',rect:'Rectangle',fill:'Filled area',cut:'Cut piece'};
 const CV_HINT={select:'Click a piece to select it; drag to move it. Drag a corner of a selected shape to resize it.',
   pencil:'Drag to draw. Close the outline before filling it.',circle:'Drag out a circle (an outline: fill it after).',
   tri:'Drag out a triangle (an outline: fill it after).',rect:'Drag out a rectangle (an outline: fill it after).',
@@ -936,7 +937,7 @@ const cvC=$('cvCanvas'),cvX=cvC.getContext('2d'),cvOff=document.createElement('c
 const cvOX=cvOff.getContext('2d',{willReadFrequently:true});
 function cvInfo(t){$('cvInfo').textContent=t||CV_HINT[CV.tool]}
 function cvMask(p){
-  if(p.kind==='fill')return p.mask;
+  if(p.kind==='fill'||p.kind==='cut')return p.mask;
   if(p._m)return p._m;
   const R=CV.res,c=cvOX;c.clearRect(0,0,R,R);c.strokeStyle='#fff';c.fillStyle='#fff';c.lineWidth=p.w;c.lineCap='round';c.lineJoin='round';c.beginPath();
   if(p.kind==='stroke'){const q=p.pts;if(q.length===1){c.arc(q[0][0],q[0][1],p.w/2,0,7);c.fill()}else{c.moveTo(q[0][0],q[0][1]);for(const t of q)c.lineTo(t[0],t[1]);c.stroke()}}
@@ -965,7 +966,7 @@ function cvDraw(){
   const p=CV.pieces.find(q=>q.id===CV.sel);
   if(p){const b=cvBox(p);cvX.strokeStyle='#ffd479';cvX.setLineDash([5,4]);cvX.strokeRect(b[0]*S,b[1]*S,(b[2]-b[0])*S,(b[3]-b[1])*S);cvX.setLineDash([]);
     if(p.x0!==undefined){cvX.fillStyle='#ffd479';for(const[x,y]of[[b[0],b[1]],[b[2],b[1]],[b[0],b[3]],[b[2],b[3]]])cvX.fillRect(x*S-4,y*S-4,8,8)}}
-  if(typeof cvOutlineOverlay==='function')cvOutlineOverlay()}
+  if(typeof cvOutlineOverlay==='function')cvOutlineOverlay();if(typeof cvCutPreview==='function')cvCutPreview()}
 function cvList(){
   const el=$('cvPieces');el.innerHTML='';
   CV.pieces.forEach(p=>{const r=document.createElement('div');r.className='row';r.style.background=p.id===CV.sel?'#262a38':'';
@@ -1014,12 +1015,50 @@ function cvPick(x,y){const R=CV.res;   // a line under the pointer wins over a f
 function cvMove(p,o,dx,dy){
   if(p.kind==='stroke')p.pts=o.pts.map(t=>[t[0]+dx,t[1]+dy]);
   else if(p.kind==='fill'&&o.sx!==undefined){p.sx=o.sx+dx;p.sy=o.sy+dy}
-  else if(p.kind==='fill'){const R=CV.res,ix=Math.round(dx),iy=Math.round(dy),m=new Uint8Array(R*R);
+  else if(p.kind==='fill'||p.kind==='cut'){const R=CV.res,ix=Math.round(dx),iy=Math.round(dy),m=new Uint8Array(R*R);
     for(let j=0;j<R*R;j++)if(o.mask[j]){const u=j%R+ix,v=((j/R)|0)+iy;if(u>=0&&v>=0&&u<R&&v<R)m[v*R+u]=1}p.mask=m}
   else{p.x0=o.x0+dx;p.x1=o.x1+dx;p.y0=o.y0+dy;p.y1=o.y1+dy}
   delete p._m}
+// ---- Cut by border (step 2): select a piece, press Cut by border, click the shape to cut along; the piece is shown in two
+// halves, inside that shape (green) and outside it (orange); click the half to keep and the other is deleted. A cut shape
+// becomes a "Cut piece" (it keeps its pixels and can still be moved, but no longer resized); a cut fill stops following outlines.
+CV.cut=null;
+function cvInside(b){const R=CV.res;
+  if(b.kind==='fill')return b.mask.slice();
+  if(b.x0!==undefined){const c=cvOX,x0=Math.min(b.x0,b.x1),x1=Math.max(b.x0,b.x1),y0=Math.min(b.y0,b.y1),y1=Math.max(b.y0,b.y1);
+    c.clearRect(0,0,R,R);c.fillStyle='#fff';c.beginPath();
+    if(b.kind==='circle')c.ellipse((x0+x1)/2,(y0+y1)/2,Math.max(.5,(x1-x0)/2),Math.max(.5,(y1-y0)/2),0,0,Math.PI*2);
+    else if(b.kind==='tri'){c.moveTo((x0+x1)/2,y0);c.lineTo(x1,y1);c.lineTo(x0,y1);c.closePath()}else c.rect(x0,y0,x1-x0,y1-y0);
+    c.fill();const d=c.getImageData(0,0,R,R).data,m=new Uint8Array(R*R);for(let i=0;i<m.length;i++)m[i]=d[i*4+3]>=128?1:0;return m}
+  // a pencil line or a cut piece: what it encloses, i.e. what can't be reached from the canvas edge without crossing it
+  const line=cvMask(b),out=new Uint8Array(R*R),st=[];
+  for(let i=0;i<R;i++)for(const j of[i,(R-1)*R+i,i*R,i*R+R-1])if(!line[j]&&!out[j]){out[j]=1;st.push(j)}
+  while(st.length){const i=st.pop(),x=i%R,y=(i/R)|0;for(const j of[x>0?i-1:-1,x<R-1?i+1:-1,y>0?i-R:-1,y<R-1?i+R:-1])if(j>=0&&!out[j]&&!line[j]){out[j]=1;st.push(j)}}
+  const m=new Uint8Array(R*R);for(let i=0;i<m.length;i++)m[i]=out[i]?0:1;return m}
+function cvCutEnd(msg){CV.cut=null;$('cvCut').textContent='Cut by border';$('cvCut').classList.remove('on');cvInfo(msg);cvRedraw()}
+$('cvCut').onclick=()=>{
+  if(CV.cut){cvCutEnd('Cut cancelled.');return}
+  const p=CV.pieces.find(q=>q.id===CV.sel);if(!p){cvInfo('Select the piece to cut first (Select tool), then press Cut by border.');return}
+  if(CV.pieces.length<2){cvInfo('Draw the shape to cut along first.');return}
+  CV.cut={stage:'border',pid:p.id};$('cvCut').textContent='Cancel cut';$('cvCut').classList.add('on');cvInfo('Now click the shape whose border cuts '+p.name+'.')};
+function cvCutClick(x,y){const C=CV.cut,R=CV.res,i=(y|0)*R+(x|0),p=CV.pieces.find(q=>q.id===C.pid);
+  if(!p){cvCutEnd('The piece to cut is gone.');return}
+  if(C.stage==='border'){
+    const keep=CV.pieces;CV.pieces=keep.filter(q=>q!==p);const b=cvPick(x,y);CV.pieces=keep;
+    if(!b){cvInfo('No shape there: click the border shape (its line, or a filled area).');return}
+    const ins=cvInside(b),m=cvMask(p),a=new Uint8Array(R*R),o=new Uint8Array(R*R);let na=0,no=0;
+    for(let j=0;j<R*R;j++)if(m[j]){if(ins[j]){a[j]=1;na++}else{o[j]=1;no++}}
+    if(!na||!no){cvCutEnd(b.name+"'s border doesn't cross "+p.name+': nothing to cut.');return}
+    Object.assign(C,{stage:'keep',bname:b.name,a,o,ins});cvInfo('Click the part of '+p.name+' to keep: green is inside '+b.name+', orange outside.');cvDraw();return}
+  const inside=C.ins[i]===1;cvPush();
+  if(p.kind==='fill'){p.mask=inside?C.a:C.o;delete p.sx;delete p.sy;p.open=false}
+  else{p.kind='cut';p.mask=inside?C.a:C.o;delete p._m;delete p.pts;delete p.x0;delete p.x1;delete p.y0;delete p.y1}
+  cvCutEnd('Kept the part '+(inside?'inside':'outside')+' '+C.bname+'.')}
+function cvCutPreview(){const C=CV.cut;if(!C||C.stage!=='keep')return;const R=CV.res,S=cvC.width/R;
+  for(const[m,col]of[[C.a,'rgba(95,191,106,.95)'],[C.o,'rgba(232,131,58,.95)']]){cvX.fillStyle=col;for(let j=0;j<R*R;j++)if(m[j])cvX.fillRect((j%R)*S,((j/R)|0)*S,S,S)}}
 cvC.addEventListener('pointerdown',e=>{
   const [x,y]=cvAt(e),t=CV.tool;cvC.setPointerCapture(e.pointerId);
+  if(CV.cut){cvCutClick(x,y);return}
   if(t==='fill'){cvFill(x,y);return}
   if(t==='erase'){cvErase(x,y);return}
   if(t==='pencil'){cvPush();const p=cvAdd('stroke',{pts:[[x,y]]});CV.sel=p.id;CV.drag={kind:'draw',p}}
@@ -1048,7 +1087,8 @@ function cvUnrle(r,len){const m=new Uint8Array(len);let i=0,v=0;for(const n of r
 async function cvDeflate64(bytes){const s=new Blob([bytes]).stream().pipeThrough(new CompressionStream('deflate'));const b=new Uint8Array(await new Response(s).arrayBuffer());
   let t='';for(let i=0;i<b.length;i+=0x8000)t+=String.fromCharCode.apply(null,b.subarray(i,i+0x8000));return btoa(t)}
 function cvSave(){return CV.pieces.map(p=>{const q={id:p.id,kind:p.kind,name:p.name,w:p.w};
-  if(p.kind==='fill'){q.rle=cvRle(p.mask);if(p.sx!==undefined){q.sx=+p.sx.toFixed(2);q.sy=+p.sy.toFixed(2)}}else if(p.kind==='stroke')q.pts=p.pts.map(t=>[+t[0].toFixed(2),+t[1].toFixed(2)]);else Object.assign(q,{x0:p.x0,y0:p.y0,x1:p.x1,y1:p.y1});return q})}
+  if(p.kind==='cut')q.rle=cvRle(p.mask);
+  else if(p.kind==='fill'){q.rle=cvRle(p.mask);if(p.sx!==undefined){q.sx=+p.sx.toFixed(2);q.sy=+p.sy.toFixed(2)}}else if(p.kind==='stroke')q.pts=p.pts.map(t=>[+t[0].toFixed(2),+t[1].toFixed(2)]);else Object.assign(q,{x0:p.x0,y0:p.y0,x1:p.x1,y1:p.y1});return q})}
 $('cvBuild').onclick=async()=>{
   const solid=cvSolid();if(!solid.some(v=>v)){cvInfo('Nothing is filled yet: draw a closed outline and use Fill Space inside it.');return}
   const j=await api('canvas_build',{name:$('cvName').value.trim()||'Canvas',plane:$('cvPlane').value,size:+$('cvSize').value||2,res:CV.res,
@@ -1060,15 +1100,17 @@ $('cvLoadBtn').onclick=async()=>{const name=$('cvLoad').value;if(!name)return;
   let j={};try{j=await r.json()}catch(e){}
   if(!j.ok){log(j.error?'error: '+j.error:'could not load '+name);return}
   const d=JSON.parse(j.message);cvPush();CV.res=d.res||256;cvOff.width=cvOff.height=CV.res;
-  CV.pieces=(d.pieces||[]).map(q=>{const p=Object.assign({},q);if(q.kind==='fill'){p.mask=cvUnrle(q.rle,CV.res*CV.res);delete p.rle}return p});
+  CV.pieces=(d.pieces||[]).map(q=>{const p=Object.assign({},q);if(q.kind==='fill'||q.kind==='cut'){p.mask=cvUnrle(q.rle,CV.res*CV.res);delete p.rle}return p});
   CV.next=CV.pieces.reduce((a,p)=>Math.max(a,p.id+1),1);CV.sel=null;
   $('cvName').value=d.name;$('cvPlane').value=d.plane;$('cvSize').value=d.size;
-  CV.walls=Object.assign({sides:{},strips:{},flat:0.3,top:1},d.walls||{});delete CV.walls.on;$('cvFlat').value=CV.walls.flat;$('cvTop').value=CV.walls.top;CV.loop=0;cvInfo('Loaded '+d.name+'.');cvRedraw()};
+  CV.walls=Object.assign({sides:{},strips:{},flat:0.3,top:1},d.walls||{});delete CV.walls.on;$('cvFlat').value=CV.walls.flat;$('cvTop').value=CV.walls.top;CV.loop='0';cvInfo('Loaded '+d.name+'.');cvRedraw()};
 // ---- Walls: the cube picker and the wall strip (Canvas Draw step 3). Blender traces the outlines (canvas_outline) so the page and
 // the build agree on where each outline starts and which way it runs. A strip is STRIP_N heights round one outer outline, as a
 // fraction of "Strip top" (null = not drawn: the flat height). Holes copy their outer outline's strip until step 4.
 const STRIP_N=512,SIDES=['right','left','back','front','top','bottom'];
-CV.walls={sides:{},strips:{},flat:0.3,top:1};CV.out=null;CV.loop=0;
+CV.walls={sides:{},strips:{},flat:0.3,top:1};CV.out=null;CV.loop='0';
+// strips are keyed '0','1',... for outer outlines and 'h0','h1',... for holes (Blender's canonical order)
+function cvLoopSmp(k){if(!CV.out)return null;if(String(k)[0]==='h'){const h=CV.out.holes[+String(k).slice(1)];return h?h.smp:null}return CV.out.outers[+k]||null}
 const SIDE_NAME={right:'Right',left:'Left',back:'Back',front:'Front',top:'Top',bottom:'Bottom'};
 function cvWallsOn(){return['right','left','back','front'].some(k=>CV.walls.sides[k])}
 // outline samples: STRIP_N points evenly round an outer outline, each with the side its outward normal faces
@@ -1090,9 +1132,11 @@ function cvAskOutline(){clearTimeout(cvOutTimer);cvOutTimer=setTimeout(async()=>
   const b=await cvDeflate64(solid);if(b===cvOutKey)return;cvOutKey=b;
   try{const r=await fetch('/api/cmd?t='+TOKEN,{method:'POST',headers:{'X-Token':TOKEN,'Content-Type':'application/json'},body:JSON.stringify({op:'canvas_outline',res:CV.res,solid:b})});
     const j=await r.json();if(!j.ok)return;const d=JSON.parse(j.message);
-    CV.out={outers:d.outers.map(cvSamples),holes:d.holes};if(CV.loop>=CV.out.outers.length)CV.loop=0}catch(e){return}
-  const sel=$('cvLoop');sel.innerHTML='';CV.out.outers.forEach((_,i)=>{const o=document.createElement('option');o.value=i;o.textContent='Outline '+(i+1)+' of '+CV.out.outers.length;sel.appendChild(o)});
-  sel.value=CV.loop;$('cvLoopRow').style.display=CV.out.outers.length>1?'':'none';cvWallsDraw();cvDraw()},250)}
+    CV.out={outers:d.outers.map(cvSamples),holes:d.holes.map(h=>({smp:cvSamples(h.pts),in:h.in}))};if(!cvLoopSmp(CV.loop))CV.loop='0'}catch(e){return}
+  const sel=$('cvLoop');sel.innerHTML='';const no=CV.out.outers.length;
+  CV.out.outers.forEach((_,i)=>{const o=document.createElement('option');o.value=String(i);o.textContent=no>1?'Outline '+(i+1)+' (outer wall)':'Outer wall';sel.appendChild(o)});
+  CV.out.holes.forEach((h,i)=>{const o=document.createElement('option');o.value='h'+i;o.textContent='Hole '+(i+1)+(no>1?' in outline '+(h.in+1):'')+' (wall round it)';sel.appendChild(o)});
+  sel.value=CV.loop;$('cvLoopRow').style.display=(no>1||CV.out.holes.length)?'':'none';cvWallsDraw();cvDraw()},250)}
 // the cube: x = right, y = back (up the canvas), z = out of the canvas (top)
 const CUBE={yaw:-0.6,pitch:0.95,drag:null};
 const CUBE_F={top:[[0,0,1],[[-1,-1,1],[1,-1,1],[1,1,1],[-1,1,1]]],bottom:[[0,0,-1],[[-1,1,-1],[1,1,-1],[1,-1,-1],[-1,-1,-1]]],
@@ -1125,29 +1169,30 @@ function cvWallsDraw(){
   cvCubeDraw();const W=CV.walls,on=cvWallsOn();
   $('cvSides').textContent=on?'Walls on: '+['right','left','back','front'].filter(k=>W.sides[k]).map(k=>SIDE_NAME[k]).join(', ')+' picked.':'Pick a side on the cube to give the shape walls.';
   const c=$('cvStrip'),x=c.getContext('2d'),w=c.width,h=c.height-40;x.clearRect(0,0,c.width,c.height);
-  const smp=CV.out&&CV.out.outers[CV.loop];
+  const smp=cvLoopSmp(CV.loop);
   if(!smp){x.fillStyle='#6b7280';x.font='24px sans-serif';x.textAlign='center';x.fillText('Fill a shape first: its outline appears here as a strip.',w/2,h/2);return}
   const arr=W.strips[String(CV.loop)]||[],cw=w/STRIP_N,top=+W.top||1,flatF=Math.min(1,(+W.flat||0)/top);
+  const isHole=String(CV.loop)[0]==='h',own=isHole?(W.strips[String(CV.out.holes[+String(CV.loop).slice(1)].in)]||[]):[];
   for(let i=0;i<STRIP_N;i++){const pick=W.sides[smp[i].side];x.fillStyle=pick?'#161a24':'#0b0d12';x.fillRect(i*cw,0,cw+1,h);
-    const v=arr[i];const hv=v==null?flatF:v;x.fillStyle=v==null?(pick?'#3a4256':'#22262f'):(pick?'#4c6ef5':'#2b3a73');x.fillRect(i*cw,h-hv*h,cw+1,hv*h)}
+    const v=arr[i];const hv=v==null?(isHole&&own[i]!=null?own[i]:flatF):v;x.fillStyle=v==null?(pick?'#3a4256':'#22262f'):(pick?'#4c6ef5':'#2b3a73');x.fillRect(i*cw,h-hv*h,cw+1,hv*h)}
   x.strokeStyle='#8890a0';x.setLineDash([8,6]);x.beginPath();x.moveTo(0,h-flatF*h);x.lineTo(w,h-flatF*h);x.stroke();x.setLineDash([]);
   x.font='bold 28px sans-serif';x.textBaseline='top';let s0=0;
   for(let i=1;i<=STRIP_N;i++)if(i===STRIP_N||smp[i].side!==smp[s0].side){const pick=W.sides[smp[s0].side];x.fillStyle=pick?'#ffd479':'#6b7280';x.textAlign='center';
     if((i-s0)*cw>70)x.fillText(SIDE_NAME[smp[s0].side],(s0+i)/2*cw,h+6);x.fillStyle='#2a2f3d';x.fillRect(i*cw-1,0,2,h);s0=i}
-  x.fillStyle='#ffd479';x.textAlign='left';x.fillText('start',6,6);x.fillStyle='#9aa3b5';x.textAlign='right';x.fillText(top+' m',w-6,6)}
+  x.fillStyle='#ffd479';x.textAlign='left';x.fillText(isHole?'start (undrawn parts copy the outer wall)':'start',6,6);x.fillStyle='#9aa3b5';x.textAlign='right';x.fillText(top+' m',w-6,6)}
 {const c=$('cvStrip');let last=null,pushed=false;
   const at=e=>{const r=c.getBoundingClientRect(),h=(c.height-40)/c.height*r.height;return[Math.max(0,Math.min(STRIP_N-1,Math.floor((e.clientX-r.left)/r.width*STRIP_N))),Math.max(0,Math.min(1,1-(e.clientY-r.top)/h))]};
-  const put=(a,b)=>{const smp=CV.out&&CV.out.outers[CV.loop];if(!smp)return;const arr=cvStripArr(),n=Math.abs(b[0]-a[0]);
+  const put=(a,b)=>{const smp=cvLoopSmp(CV.loop);if(!smp)return;const arr=cvStripArr(),n=Math.abs(b[0]-a[0]);
     for(let s=0;s<=n;s++){const i=a[0]+Math.sign(b[0]-a[0])*s,v=n?a[1]+(b[1]-a[1])*s/n:b[1];if(CV.walls.sides[smp[i].side])arr[i]=Math.round(v*1000)/1000}};
-  c.addEventListener('pointerdown',e=>{const smp=CV.out&&CV.out.outers[CV.loop];if(!smp)return;if(!cvWallsOn()){cvInfo('Pick a side on the cube first.');return}
+  c.addEventListener('pointerdown',e=>{const smp=cvLoopSmp(CV.loop);if(!smp)return;if(!cvWallsOn()){cvInfo('Pick a side on the cube first.');return}
     c.setPointerCapture(e.pointerId);cvPush();pushed=true;last=at(e);put(last,last);cvWallsDraw()});
   c.addEventListener('pointermove',e=>{if(!last)return;const p=at(e);put(last,p);last=p;cvWallsDraw()});
   c.addEventListener('pointerup',()=>{last=null;pushed=false})}
-$('cvStripClear').onclick=()=>{const smp=CV.out&&CV.out.outers[CV.loop];if(!smp)return;cvPush();const a=cvStripArr();smp.forEach((p,i)=>{if(CV.walls.sides[p.side])a[i]=null});cvWallsDraw()};
+$('cvStripClear').onclick=()=>{const smp=cvLoopSmp(CV.loop);if(!smp)return;cvPush();const a=cvStripArr();smp.forEach((p,i)=>{if(CV.walls.sides[p.side])a[i]=null});cvWallsDraw()};
 $('cvFlat').onchange=()=>{CV.walls.flat=Math.max(0,+$('cvFlat').value||0);cvWallsDraw()};
 $('cvTop').onchange=()=>{CV.walls.top=Math.max(0.001,+$('cvTop').value||1);cvWallsDraw()};
-$('cvLoop').onchange=()=>{CV.loop=+$('cvLoop').value;cvWallsDraw();cvDraw()};
-function cvOutlineOverlay(){const smp=CV.out&&CV.out.outers[CV.loop];if(!smp||!cvWallsOn())return;const S=cvC.width/CV.res;
+$('cvLoop').onchange=()=>{CV.loop=$('cvLoop').value;cvWallsDraw();cvDraw()};
+function cvOutlineOverlay(){const smp=cvLoopSmp(CV.loop);if(!smp||!cvWallsOn())return;const S=cvC.width/CV.res;
   for(let i=0;i<STRIP_N;i++){const p=smp[i],q=smp[(i+1)%STRIP_N];cvX.strokeStyle=CV.walls.sides[p.side]?'#ffd479':'#5b6275';cvX.lineWidth=3;
     cvX.beginPath();cvX.moveTo(p.x*S,p.y*S);cvX.lineTo(q.x*S,q.y*S);cvX.stroke()}
   const a=smp[0],b=smp[6];cvX.fillStyle='#ffd479';cvX.beginPath();cvX.arc(a.x*S,a.y*S,7,0,7);cvX.fill();
